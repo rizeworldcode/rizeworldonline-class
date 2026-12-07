@@ -69,6 +69,7 @@ export default function StudentMeetView({
   isHandRaised,
   mainMode,
   setMainMode,
+  screenPresenterName = '',
   sharedScreenFrame,
   remoteVideoFrame,
   remoteTrainerCameraOn,
@@ -93,6 +94,8 @@ export default function StudentMeetView({
   onSendReaction,
   incomingReplyToast,
   onDismissReplyToast,
+  showGrid = false,
+  whiteboardSlide = null,
 }) {
   const [speakerMuted, setSpeakerMuted] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -193,7 +196,7 @@ export default function StudentMeetView({
     }
   };
 
-  // Auto-sync student canvas size when whiteboard stage mounts
+  // Auto-sync student canvas size when whiteboard stage mounts or resizes
   useEffect(() => {
     if (mainMode !== 'whiteboard') return;
     const syncCanvas = () => {
@@ -206,17 +209,24 @@ export default function StudentMeetView({
         if (canvas.width !== w || canvas.height !== h) {
           canvas.width = w;
           canvas.height = h;
-          if (onRedrawHistory) onRedrawHistory();
         }
+        if (onRedrawHistory) onRedrawHistory();
       }
     };
+    syncCanvas();
     const t1 = setTimeout(syncCanvas, 60);
     const t2 = setTimeout(syncCanvas, 220);
+    let observer = null;
+    if (canvasRef?.current && window.ResizeObserver) {
+      observer = new ResizeObserver(() => syncCanvas());
+      observer.observe(canvasRef.current);
+    }
     return () => {
       clearTimeout(t1);
       clearTimeout(t2);
+      if (observer) observer.disconnect();
     };
-  }, [mainMode, isFullscreen, isAudioFocus, canvasRef]);
+  }, [mainMode, isFullscreen, isAudioFocus, canvasRef, onRedrawHistory]);
 
   const myName = user?.name || 'Aarav Kumar';
   const myId = user?.instituteId || 'RW-STU-2026';
@@ -231,7 +241,7 @@ export default function StudentMeetView({
   const trainerInitial = trainerName.replace(/^Prof\.\s*/i, '').slice(0, 1).toUpperCase() || 'N';
 
   const enrolledClassmates = (participantsList || []).filter(
-    (p) => p.role !== 'trainer' && p.instituteId !== myId && p.name !== myName
+    (p) => p.role !== 'trainer' && p.online !== false && p.instituteId !== myId && p.name !== myName
   );
   const extraActiveStudents = (activeStudentCameras || []).filter(
     (c) =>
@@ -239,11 +249,11 @@ export default function StudentMeetView({
       !enrolledClassmates.some((p) => p.instituteId === c.id || p.name === c.name)
   );
   const allClassmates = [...enrolledClassmates, ...extraActiveStudents];
-  const tileClassmates = allClassmates.slice(0, 2);
-  const extraCount = Math.max(0, (participantCount || allClassmates.length) - 3);
-  const badgeOthers = Math.max(1, (participantCount || 14) - 1);
+  const tileClassmates = allClassmates.slice(0, 1);
+  const extraCount = Math.max(0, allClassmates.length - 1);
+  const badgeOthers = allClassmates.length;
 
-  const isPresentingStage = (mainMode === 'screen' && Boolean(sharedScreenFrame)) || mainMode === 'whiteboard';
+  const isPresentingStage = Boolean(sharedScreenFrame) || mainMode === 'screen' || mainMode === 'whiteboard';
 
   // Grid tiles when not presenting
   const gridParticipants = [
@@ -346,11 +356,15 @@ export default function StudentMeetView({
                 textClass="text-[10px]"
                 ringClass="ring-2 ring-[#282423]"
               />
-              <span className="w-6 h-6 rounded-full bg-[#7C3AED] text-white text-[10px] font-black flex items-center justify-center ring-2 ring-[#282423]">
-                K
-              </span>
+              {allClassmates.length > 0 && (
+                <span className="w-6 h-6 rounded-full bg-[#7C3AED] text-white text-[10px] font-black flex items-center justify-center ring-2 ring-[#282423]">
+                  {(allClassmates[0].name || 'S').slice(0, 1).toUpperCase()}
+                </span>
+              )}
             </div>
-            <span className="text-xs font-bold text-slate-100 truncate">{trainerName} +{badgeOthers}</span>
+            <span className="text-xs font-bold text-slate-100 truncate">
+              {badgeOthers > 0 ? `${trainerName} +${badgeOthers}` : trainerName}
+            </span>
           </button>
 
           {/* Right: Ask Trainer Q&A + Speaker Toggle + Live Status */}
@@ -465,11 +479,11 @@ export default function StudentMeetView({
                 <FiLock size={15} />
               </button>
 
-              {mainMode === 'screen' ? (
+              {mainMode !== 'whiteboard' && (mainMode === 'screen' || Boolean(sharedScreenFrame)) ? (
                 sharedScreenFrame ? (
                   <img
                     src={sharedScreenFrame}
-                    alt={`${trainerName} Presenting`}
+                    alt={`${screenPresenterName || trainerName} Presenting`}
                     className="w-full h-full object-contain pointer-events-none select-none"
                   />
                 ) : (
@@ -481,10 +495,27 @@ export default function StudentMeetView({
                   </div>
                 )
               ) : (
-                <div className="w-full h-full bg-white relative">
+                <div className="w-full h-full bg-white relative overflow-hidden">
+                  {whiteboardSlide?.image ? (
+                    <img
+                      src={whiteboardSlide.image}
+                      alt={whiteboardSlide.title || 'Slide'}
+                      className="absolute inset-0 w-full h-full object-contain pointer-events-none select-none"
+                    />
+                  ) : (
+                    <div
+                      className="absolute inset-0 w-full h-full pointer-events-none"
+                      style={{
+                        backgroundImage: showGrid
+                          ? 'radial-gradient(#CBD5E1 1px, transparent 1px)'
+                          : 'none',
+                        backgroundSize: '20px 20px',
+                      }}
+                    />
+                  )}
                   <canvas
                     ref={canvasRef}
-                    className="w-full h-full pointer-events-none"
+                    className="absolute inset-0 w-full h-full pointer-events-none z-10"
                   />
                 </div>
               )}
@@ -494,7 +525,7 @@ export default function StudentMeetView({
                 <span className="w-4 h-4 rounded-full bg-[#F2B8B5] text-[#601410] flex items-center justify-center">
                   {remoteTrainerMicOn ? <FiMic size={10} /> : <FiMicOff size={10} />}
                 </span>
-                <span>{trainerName} is presenting</span>
+                <span>{screenPresenterName || trainerName} is presenting</span>
               </div>
 
               {/* Bottom-right Fullscreen Toggle */}
@@ -508,9 +539,9 @@ export default function StudentMeetView({
               </button>
             </div>
 
-            {/* Bottom 26%: 3-Tile Horizontal Strip (Trainer + You + Classmates) */}
+            {/* Bottom Strip: Trainer + You (+ Real Classmates only if joined) */}
             {!isFullscreen && (
-              <div className="h-32 sm:h-36 grid grid-cols-3 gap-2 shrink-0">
+              <div className={`h-32 sm:h-36 grid ${tileClassmates.length > 0 ? 'grid-cols-3' : 'grid-cols-2'} gap-2 shrink-0`}>
                 {/* Tile 1: Trainer (Always visible even during Whiteboard / Screen Share!) */}
                 <div className="rounded-2xl bg-[#2A2322] border border-white/5 relative overflow-hidden flex items-center justify-center">
                   {remoteTrainerCameraOn && remoteVideoFrame ? (
@@ -561,10 +592,10 @@ export default function StudentMeetView({
                   </div>
                 </div>
 
-                {/* Tile 3: Classmates + N others */}
-                {(() => {
+                {/* Tile 3: Real Classmates (only shown when other real students have joined) */}
+                {tileClassmates.length > 0 && (() => {
                   const st = tileClassmates[0];
-                  const displayName = st ? st.name?.split(' ')[0] : 'Kaveendra';
+                  const displayName = st.name?.split(' ')[0] || 'Student';
                   const initial = displayName.slice(0, 1).toUpperCase();
                   return (
                     <div
@@ -576,16 +607,20 @@ export default function StudentMeetView({
                           {extraCount} others
                         </span>
                       )}
-                      <AvatarCircle
-                        src={st?.avatar ? normalizeAvatarUrl(st.avatar, './assets/avatar_boy.png') : './assets/avatar_boy.png'}
-                        alt={displayName}
-                        initial={initial}
-                        bgColor="#7C3AED"
-                        sizeClass="w-12 h-12"
-                        textClass="text-base"
-                      />
+                      {st?.frame ? (
+                        <img src={st.frame} alt={displayName} className="w-full h-full object-cover" />
+                      ) : (
+                        <AvatarCircle
+                          src={st?.avatar ? normalizeAvatarUrl(st.avatar, './assets/avatar_boy.png') : './assets/avatar_boy.png'}
+                          alt={displayName}
+                          initial={initial}
+                          bgColor="#7C3AED"
+                          sizeClass="w-12 h-12"
+                          textClass="text-base"
+                        />
+                      )}
                       <div className="absolute bottom-1.5 left-1.5 px-2 py-0.5 rounded-full bg-black/65 text-[10px] font-semibold text-white flex items-center gap-1 max-w-[90%] truncate">
-                        <FiMicOff size={10} className="shrink-0" />
+                        {st?.isMicOn ? <FiMic size={10} className="text-emerald-400 shrink-0" /> : <FiMicOff size={10} className="shrink-0" />}
                         <span className="truncate">{displayName}</span>
                       </div>
                     </div>
@@ -595,12 +630,12 @@ export default function StudentMeetView({
             )}
           </>
         ) : gridParticipants.length <= 2 ? (
-          /* 1-ON-1 VIEW (2 PARTICIPANTS): Student Full Screen + Movable Trainer Floating Card */
+          /* 1-ON-1 VIEW (2 PARTICIPANTS): Trainer Full Screen + Movable Student Floating Card */
           (() => {
             const trainerTile = gridParticipants[0];
             const studentTile = gridParticipants[1] || gridParticipants[0];
-            const mainTile = swapTwoStage ? trainerTile : studentTile;
-            const floatingTile = swapTwoStage ? studentTile : trainerTile;
+            const mainTile = swapTwoStage ? studentTile : trainerTile;
+            const floatingTile = swapTwoStage ? trainerTile : studentTile;
             return (
               <div
                 ref={stageContainerRef}
@@ -1008,7 +1043,7 @@ export default function StudentMeetView({
                   </span>
                 </div>
 
-                {(participantsList || []).filter((p) => p.role !== 'trainer').map((st, idx) => (
+                {(participantsList || []).filter((p) => p.role !== 'trainer' && p.online !== false).map((st, idx) => (
                   <div
                     key={st.instituteId || idx}
                     className="p-2.5 rounded-2xl bg-slate-50 border border-slate-100 flex items-center justify-between"

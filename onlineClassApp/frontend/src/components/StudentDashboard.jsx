@@ -50,84 +50,11 @@ import {
 import { TbBrandAdobePhotoshop, TbPalette } from 'react-icons/tb';
 import { FiAward, FiTarget, FiCpu } from 'react-icons/fi';
 
-// 1. Original Live Class App Session
-const FALLBACK_LIVE_SESSION = {
-  sessionId: 'SES-LIVE-101',
-  title: 'AI Prompt Engineering & Meta Ads Scaling',
-  trainerName: 'Prof. Neha Sharma',
-  batch: 'AI & Digital Marketing • Batch 2026-A1',
-  status: 'live',
-  dayCategory: 'today',
-  timeSlot: '12:00 PM – 01:30 PM',
-  startedAgo: 'Live Class in Session',
-  step: 'Step 06/10',
-  joinedCount: 28,
-  roomCode: 'RW-AI-101',
-};
+// 1. Live Class Session fallback (null so only real classes appear)
+const FALLBACK_LIVE_SESSION = null;
 
-// 1.5. Fallback Synced Upcoming Classes (Matching Trainer Dashboard)
-const FALLBACK_UPCOMING_SESSIONS = [
-  {
-    sessionId: 'SES-UP-102',
-    title: 'Google Search Ads & Keyword Bidding',
-    trainerName: 'Rajesh Verma',
-    trainerId: 'RW-TRN-105',
-    trainerAvatar: '/assets/featured_course_girl.jpg',
-    batch: 'AI & Digital Marketing • Batch 2026-A1',
-    domain: 'Marketing',
-    status: 'upcoming',
-    dayCategory: 'today',
-    timeSlot: 'Today • 02:30 PM – 04:00 PM',
-    countdownBadge: 'Today • 02:30 PM',
-    roomCode: 'RW-ADS-102',
-    avatar: '/assets/featured_course_girl.jpg',
-  },
-  {
-    sessionId: 'SES-UP-101',
-    title: 'Meta Performance Max Ads',
-    trainerName: 'Prof. Neha Sharma',
-    trainerId: 'RW-TRN-104',
-    trainerAvatar: '/assets/trainer_avatar.jpg',
-    batch: 'AI & Digital Marketing • Batch 2026-A1',
-    domain: 'Marketing',
-    status: 'upcoming',
-    dayCategory: 'today',
-    timeSlot: 'Today • 05:00 PM – 06:30 PM',
-    countdownBadge: 'Today • 05:00 PM',
-    roomCode: 'RW-META-101',
-    avatar: '/assets/featured_course_girl.jpg',
-  },
-  {
-    sessionId: 'SES-UP-103',
-    title: 'ChatGPT Automation for Social Media',
-    trainerName: 'Vikram Mehta',
-    trainerId: 'RW-TRN-108',
-    trainerAvatar: '/assets/avatar_boy.png',
-    batch: 'AI & Performance Marketing',
-    domain: 'Investing',
-    status: 'upcoming',
-    dayCategory: 'tomorrow',
-    timeSlot: 'Tomorrow • 11:00 AM – 12:30 PM',
-    countdownBadge: 'Tomorrow • 11:00 AM',
-    roomCode: 'RW-GPT-103',
-    avatar: '/assets/student_girl_hero.png',
-  },
-  {
-    sessionId: 'SES-UP-104',
-    title: 'SEO Audit & AI Content Ranking',
-    trainerName: 'Vikram Mehta',
-    trainerId: 'RW-TRN-108',
-    trainerAvatar: '/assets/avatar_boy.png',
-    batch: 'AI & Digital Marketing • Batch 2026-B2',
-    domain: 'Finance',
-    status: 'upcoming',
-    dayCategory: 'tomorrow',
-    timeSlot: 'Tomorrow • 04:00 PM – 05:30 PM',
-    countdownBadge: 'Tomorrow • 04:00 PM',
-    roomCode: 'RW-SEO-104',
-    avatar: '/assets/trainer_avatar.jpg',
-  },
-];
+// 1.5. Fallback Upcoming Classes (empty so only real backend classes appear)
+const FALLBACK_UPCOMING_SESSIONS = [];
 
 
 // 2. Class Schedule Days - Dynamic Real Date Generation Starting from Today
@@ -788,45 +715,8 @@ export const buildUpcomingClasses = (wDays) => [
 
 const UPCOMING_CLASSES = buildUpcomingClasses(WEEK_DAYS);
 
-// 5. Original Study Notes
-const FALLBACK_NOTES = [
-  {
-    noteId: 'NOTE-101',
-    title: 'AI Prompt Engineering Master Guide & Cheat Sheet',
-    description:
-      'Complete framework for ChatGPT, Claude & Midjourney ad copywriting prompts with 25 real institute templates.',
-    subject: 'Generative AI & Prompting',
-    trainerName: 'Prof. Neha Sharma',
-    fileName: 'RizeWorld_AI_Prompt_Engineering_Notes.txt',
-    fileSize: '18 KB',
-    uploadedDate: 'Today • 11:30 AM',
-    downloadsCount: 24,
-  },
-  {
-    noteId: 'NOTE-102',
-    title: 'Meta & Google Ads ROAS Scaling Playbook (2026)',
-    description:
-      'Step-by-step bidding strategy, keyword match types, negative keyword lists, and CPA optimization rules.',
-    subject: 'Performance Marketing',
-    trainerName: 'Prof. Neha Sharma',
-    fileName: 'RizeWorld_Meta_Google_Ads_Playbook.txt',
-    fileSize: '22 KB',
-    uploadedDate: 'Yesterday',
-    downloadsCount: 31,
-  },
-  {
-    noteId: 'NOTE-103',
-    title: 'Technical SEO Audit & AI Content Ranking Checklist',
-    description:
-      'On-page SEO checklist, Core Web Vitals optimization, schema markup, and AI search engine ranking factors.',
-    subject: 'SEO & Content Marketing',
-    trainerName: 'Vikram Mehta',
-    fileName: 'RizeWorld_SEO_Audit_Checklist.txt',
-    fileSize: '15 KB',
-    uploadedDate: '2 days ago',
-    downloadsCount: 19,
-  },
-];
+// 5. Real Study Notes (fetched from backend only)
+const FALLBACK_NOTES = [];
 
 // 6. Institute Courses from User Syllabus
 const OUR_COURSES_LIST = [
@@ -932,17 +822,35 @@ export default function StudentDashboard({ user, onLogout, onJoinLive }) {
       const saved = localStorage.getItem(`rizeworld_student_avatar_${user?.instituteId || 'default'}`);
       if (saved) savedAvatar = saved;
     } catch (e) {}
+    const coursesList = Array.isArray(user?.courses) && user.courses.length > 0 ? user.courses : [];
+    const courseLabel =
+      coursesList.length > 0
+        ? coursesList.join(', ')
+        : user?.courseDuration
+        ? `${user.courseDuration} Course`
+        : 'AI & Digital Marketing';
+    const completedCount = Array.isArray(user?.completedModules) ? user.completedModules.length : 0;
+
     return {
-      name: user?.name || 'Aarav Sharma',
+      name: user?.name || 'Student',
       avatarUrl: savedAvatar,
-      bio: 'AI & Digital Marketing Scholar • Live Project Learning',
-      instituteId: user?.instituteId || 'RW-STU-2026',
-      batch: user?.batch || 'AI & Digital Marketing • Batch 2026-A1',
-      phone: user?.phone || '+91 98765 43210',
-      email: user?.email || `${(user?.name || 'aarav.sharma').toLowerCase().replace(/\s+/g, '.')}@student.rizeworld.in`,
+      bio: `${courseLabel}${user?.courseDuration ? ` • ${user.courseDuration}` : ''}`,
+      instituteId: user?.instituteId || 'RW-STU',
+      batch: user?.batch || courseLabel,
+      courses: coursesList,
+      courseLabel,
+      courseDuration: user?.courseDuration || '',
+      phone: user?.phone || 'Not provided',
+      email: user?.email || 'Not provided',
+      address: user?.address || '',
+      trainerName: user?.trainerName || '',
+      totalFee: typeof user?.totalFee === 'number' ? user.totalFee : null,
+      totalPaidFee: typeof user?.totalPaidFee === 'number' ? user.totalPaidFee : null,
+      pendingFee: typeof user?.pendingFee === 'number' ? user.pendingFee : null,
+      feesStatus: user?.feesStatus || 'Active',
       attendanceRate: user?.attendanceRate || 94,
-      totalClasses: 28,
-      completedModules: '10/10',
+      totalClasses: user?.admissionsCount || 1,
+      completedModules: completedCount > 0 ? `${completedCount} Done` : 'Active',
     };
   });
 
@@ -953,14 +861,36 @@ export default function StudentDashboard({ user, onLogout, onJoinLive }) {
         const saved = localStorage.getItem(`rizeworld_student_avatar_${user.instituteId}`);
         if (saved) savedAvatar = saved;
       } catch (e) {}
+      const coursesList = Array.isArray(user.courses) && user.courses.length > 0 ? user.courses : [];
+      const courseLabel =
+        coursesList.length > 0
+          ? coursesList.join(', ')
+          : user.courseDuration
+          ? `${user.courseDuration} Course`
+          : 'AI & Digital Marketing';
+      const completedCount = Array.isArray(user.completedModules) ? user.completedModules.length : 0;
+
       setStudentProfile((prev) => ({
         ...prev,
         name: user.name || prev.name,
         avatarUrl: savedAvatar,
+        bio: `${courseLabel}${user.courseDuration ? ` • ${user.courseDuration}` : ''}`,
         instituteId: user.instituteId,
-        batch: user.batch || prev.batch,
+        batch: user.batch || courseLabel,
+        courses: coursesList,
+        courseLabel,
+        courseDuration: user.courseDuration || '',
+        phone: user.phone || prev.phone,
+        email: user.email || prev.email,
+        address: user.address || '',
+        trainerName: user.trainerName || '',
+        totalFee: typeof user.totalFee === 'number' ? user.totalFee : prev.totalFee,
+        totalPaidFee: typeof user.totalPaidFee === 'number' ? user.totalPaidFee : prev.totalPaidFee,
+        pendingFee: typeof user.pendingFee === 'number' ? user.pendingFee : prev.pendingFee,
+        feesStatus: user.feesStatus || prev.feesStatus,
         attendanceRate: user.attendanceRate || prev.attendanceRate,
-        email: user.email || `${(user.name || 'student').toLowerCase().replace(/\s+/g, '.')}@student.rizeworld.in`,
+        totalClasses: user.admissionsCount || prev.totalClasses,
+        completedModules: completedCount > 0 ? `${completedCount} Done` : 'Active',
       }));
     }
   }, [user]);
@@ -1031,36 +961,33 @@ export default function StudentDashboard({ user, onLogout, onJoinLive }) {
     };
   }, []);
 
-  const [selectedSession, setSelectedSession] = useState(FALLBACK_LIVE_SESSION);
-  const [backendUpcomingSessions, setBackendUpcomingSessions] = useState(() => {
-    try {
-      const saved = localStorage.getItem('rizeworld_trainer_upcoming_sessions');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length) return parsed;
-      }
-    } catch (e) {}
-    return FALLBACK_UPCOMING_SESSIONS;
-  });
+  const [selectedSession, setSelectedSession] = useState(null);
+  const [backendUpcomingSessions, setBackendUpcomingSessions] = useState([]);
 
   const scheduleByDay = useMemo(() => buildScheduleByDay(weekDays), [weekDays]);
   
   const upcomingClasses = useMemo(() => {
-    if (backendUpcomingSessions && backendUpcomingSessions.length > 0) {
-      const liveItem = {
-        id: liveSession?.sessionId || 'CLS-1',
+    const items = [];
+    if (liveSession) {
+      items.push({
+        id: liveSession.sessionId || 'CLS-1',
         dayLabel: 'Today (Live)',
         dateBadge: weekDays?.[0]?.dateBadge || 'Today',
-        timeSlot: liveSession?.timeSlot || '12:00 PM – 01:30 PM',
-        title: liveSession?.title || 'AI Prompt Engineering & Meta Ads Scaling',
-        category: 'Paid Social & Gen AI',
-        trainer: liveSession?.trainerName || 'Prof. Neha Sharma',
+        timeSlot: liveSession.timeSlot || 'Live Now',
+        title: liveSession.title || 'Live Class',
+        category: liveSession.scheduleBadge || 'Paid Social & Gen AI',
+        trainer: liveSession.trainerName || 'Faculty Mentor',
         status: 'Live Now',
         isLive: true,
+        repeatsTomorrow: Boolean(liveSession.repeatsTomorrow),
+        scheduleBadge: liveSession.scheduleBadge || '',
+        rawSession: liveSession,
         tagBg: 'bg-emerald-100 text-emerald-800 border border-emerald-200 font-extrabold',
         iconType: 'ai-prompt',
         iconBg: 'bg-[#F4EFFE] border border-purple-100 shadow-sm',
-      };
+      });
+    }
+    if (backendUpcomingSessions && backendUpcomingSessions.length > 0) {
       const mapped = backendUpcomingSessions.map((ses, idx) => {
         const isToday = ses.dayCategory === 'today' || ses.timeSlot?.toLowerCase().includes('today');
         const isTomorrow = ses.dayCategory === 'tomorrow' || ses.timeSlot?.toLowerCase().includes('tomorrow');
@@ -1074,18 +1001,21 @@ export default function StudentDashboard({ user, onLogout, onJoinLive }) {
           dateBadge: dBadge,
           timeSlot: ses.timeSlot || (isToday ? 'Today • 05:00 PM' : 'Tomorrow • 11:00 AM'),
           title: ses.title,
-          category: ses.domain || ses.batch || 'Marketing',
-          trainer: ses.trainerName || (ses.title?.includes('SEO') ? 'Vikram Mehta' : ses.title?.includes('Google') ? 'Rajesh Verma' : 'Prof. Neha Sharma'),
+          category: ses.scheduleBadge || ses.domain || ses.batch || 'Marketing',
+          trainer: ses.trainerName || 'Faculty Mentor',
           status: 'Scheduled',
           isLive: false,
+          repeatsTomorrow: Boolean(ses.repeatsTomorrow),
+          scheduleBadge: ses.scheduleBadge || '',
+          rawSession: ses,
           tagBg: isFinance ? 'bg-amber-100 text-amber-900 border border-amber-300 font-black' : isInvesting ? 'bg-purple-100 text-purple-800 border border-purple-200 font-bold' : 'bg-blue-100 text-blue-900 border border-blue-200 font-black',
           iconType: ses.title?.toLowerCase().includes('seo') ? 'seo' : ses.title?.toLowerCase().includes('chatgpt') ? 'ai-prompt' : ses.title?.toLowerCase().includes('google') ? 'google-ads' : 'meta-ads',
           iconBg: isFinance ? 'bg-[#E6F9F0] border border-emerald-100 shadow-sm' : isInvesting ? 'bg-[#F4EFFE] border border-purple-100 shadow-sm' : 'bg-[#E8F4FD] border border-sky-100 shadow-sm',
         };
       });
-      return [liveItem, ...mapped];
+      items.push(...mapped);
     }
-    return buildUpcomingClasses(weekDays);
+    return items;
   }, [weekDays, backendUpcomingSessions, liveSession]);
 
   // Filtered classes for Lessons view
@@ -1099,6 +1029,7 @@ export default function StudentDashboard({ user, onLogout, onJoinLive }) {
     }
     if (lessonFilter === 'tomorrow') {
       return upcomingClasses.filter((item) =>
+        item.repeatsTomorrow ||
         item.dayLabel?.toLowerCase().includes('tomorrow') ||
         item.dateBadge?.toLowerCase().includes('tomorrow') ||
         item.timeSlot?.toLowerCase().includes('tomorrow')
@@ -1259,12 +1190,10 @@ export default function StudentDashboard({ user, onLogout, onJoinLive }) {
         const res = await fetch(`${apiBase}/api/sessions`);
         const data = await res.json();
         if (res.ok && data.success) {
-          if (data.liveSession) {
-            setLiveSession(data.liveSession);
-          }
-          if (data.upcomingSessions && Array.isArray(data.upcomingSessions) && data.upcomingSessions.length > 0) {
-            setBackendUpcomingSessions(data.upcomingSessions);
-          }
+          setLiveSession(data.liveSession || null);
+          setBackendUpcomingSessions(
+            Array.isArray(data.upcomingSessions) ? data.upcomingSessions : []
+          );
         }
       } catch (err) {}
     }
@@ -1272,13 +1201,26 @@ export default function StudentDashboard({ user, onLogout, onJoinLive }) {
       try {
         const res = await fetch(`${apiBase}/api/notes`);
         const data = await res.json();
-        if (res.ok && data.success && data.notes?.length) {
+        if (res.ok && data.success && Array.isArray(data.notes)) {
           setNotesList(data.notes);
         }
       } catch (err) {}
     }
     fetchSessions();
     fetchNotes();
+
+    const syncInterval = setInterval(fetchSessions, 8000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        fetchSessions();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+
+    return () => {
+      clearInterval(syncInterval);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [apiBase, activeNav]);
 
   // Download Note to device
@@ -1303,6 +1245,23 @@ export default function StudentDashboard({ user, onLogout, onJoinLive }) {
     setTimeout(() => setNoteToast(''), 3000);
   };
 
+  const liveSessionRef = useRef(liveSession);
+  const selectedSessionRef = useRef(selectedSession);
+  useEffect(() => {
+    liveSessionRef.current = liveSession;
+    if (liveSession?.sessionId && socketRef.current?.connected) {
+      socketRef.current.emit('student_login', {
+        studentId: user?.instituteId || 'RW-STU-2026',
+        studentName: user?.name || 'Aarav Kumar',
+        sessionId: liveSession.sessionId,
+      });
+    }
+  }, [liveSession, user?.instituteId, user?.name]);
+
+  useEffect(() => {
+    selectedSessionRef.current = selectedSession;
+  }, [selectedSession]);
+
   // Socket.IO Real-time Waiting Room
   useEffect(() => {
     const socket = io(socketHost, {
@@ -1312,24 +1271,39 @@ export default function StudentDashboard({ user, onLogout, onJoinLive }) {
     socketRef.current = socket;
 
     socket.on('connect', () => {
+      const activeSid = selectedSessionRef.current?.sessionId || liveSessionRef.current?.sessionId || 'SES-LIVE-101';
       socket.emit('student_login', {
         studentId: user?.instituteId || 'RW-STU-2026',
         studentName: user?.name || 'Aarav Kumar',
-        sessionId: 'SES-LIVE-101',
+        sessionId: activeSid,
       });
     });
+
+    const enterApprovedRoom = (data) => {
+      const myId = user?.instituteId || 'RW-STU-2026';
+      setJoinRequestState('approved');
+      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+      const target =
+        selectedSessionRef.current ||
+        liveSessionRef.current ||
+        (data?.sessionId
+          ? { sessionId: data.sessionId, roomId: data.sessionId, title: 'Live Class' }
+          : { sessionId: 'SES-LIVE-101', title: 'Live Class' });
+      const resolvedSid = data?.sessionId || data?.roomId || target.sessionId || 'SES-LIVE-101';
+      onJoinLive({
+        ...target,
+        sessionId: resolvedSid,
+        roomId: resolvedSid,
+        userRole: 'student',
+        studentId: myId,
+        studentName: user?.name || 'Aarav Kumar',
+      });
+    };
 
     socket.on('join_approved', (data) => {
       const myId = user?.instituteId || 'RW-STU-2026';
       if (!data || data.studentId === myId) {
-        setJoinRequestState('approved');
-        if (pollTimerRef.current) clearInterval(pollTimerRef.current);
-        onJoinLive({
-          ...(liveSession || FALLBACK_LIVE_SESSION),
-          userRole: 'student',
-          studentId: myId,
-          studentName: user?.name || 'Aarav Kumar',
-        });
+        enterApprovedRoom(data);
       }
     });
 
@@ -1337,14 +1311,7 @@ export default function StudentDashboard({ user, onLogout, onJoinLive }) {
       const myId = user?.instituteId || 'RW-STU-2026';
       if (data && data.studentId === myId) {
         if (data.approved) {
-          setJoinRequestState('approved');
-          if (pollTimerRef.current) clearInterval(pollTimerRef.current);
-          onJoinLive({
-            ...(liveSession || FALLBACK_LIVE_SESSION),
-            userRole: 'student',
-            studentId: myId,
-            studentName: user?.name || 'Aarav Kumar',
-          });
+          enterApprovedRoom(data);
         } else {
           setJoinRequestState('rejected');
           if (pollTimerRef.current) clearInterval(pollTimerRef.current);
@@ -1363,10 +1330,22 @@ export default function StudentDashboard({ user, onLogout, onJoinLive }) {
     });
 
     socket.on('sessions_updated', ({ liveSession: nextLive, upcomingSessions: nextUpcoming }) => {
-      if (nextLive) setLiveSession(nextLive);
-      if (Array.isArray(nextUpcoming) && nextUpcoming.length > 0) {
-        setBackendUpcomingSessions(nextUpcoming);
+      setLiveSession(nextLive || null);
+      setBackendUpcomingSessions(Array.isArray(nextUpcoming) ? nextUpcoming : []);
+      if (!nextLive) {
+        if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+        setJoinRequestState('idle');
       }
+    });
+
+    socket.on('notes_updated', async () => {
+      try {
+        const resN = await fetch(`${socketHost}/api/notes`);
+        const dataN = await resN.json();
+        if (resN.ok && dataN.success && Array.isArray(dataN.notes)) {
+          setNotesList(dataN.notes);
+        }
+      } catch (e) {}
     });
 
     return () => {
@@ -1377,8 +1356,14 @@ export default function StudentDashboard({ user, onLogout, onJoinLive }) {
 
   const handleJoinLiveClass = (targetSession = null) => {
     const validTarget = targetSession && targetSession.sessionId ? targetSession : null;
-    const sessionToJoin = validTarget || liveSession || FALLBACK_LIVE_SESSION;
+    const sessionToJoin = validTarget || liveSession;
+    if (!sessionToJoin) {
+      setReminderToast('No live class is running right now.');
+      setTimeout(() => setReminderToast(''), 3000);
+      return;
+    }
     setSelectedSession(sessionToJoin);
+    selectedSessionRef.current = sessionToJoin;
     setJoinRequestState('waiting');
 
     const studentId = user?.instituteId || 'RW-STU-2026';
@@ -1699,22 +1684,42 @@ export default function StudentDashboard({ user, onLogout, onJoinLive }) {
               </div>
 
               <div className="space-y-2.5 text-xs">
-                <div className="flex items-center justify-between py-1.5 border-b border-slate-50">
-                  <span className="font-semibold text-slate-400">Course</span>
-                  <span className="font-bold text-slate-800">4 Month Master Course</span>
+                <div className="flex items-center justify-between gap-2 py-1.5 border-b border-slate-50">
+                  <span className="font-semibold text-slate-400 shrink-0">Course</span>
+                  <span className="font-bold text-slate-800 text-right">{studentProfile.courseLabel}</span>
                 </div>
-                <div className="flex items-center justify-between py-1.5 border-b border-slate-50">
-                  <span className="font-semibold text-slate-400">Batch</span>
-                  <span className="font-bold text-slate-800">{studentProfile.batch}</span>
+                {studentProfile.courseDuration && (
+                  <div className="flex items-center justify-between gap-2 py-1.5 border-b border-slate-50">
+                    <span className="font-semibold text-slate-400 shrink-0">Duration</span>
+                    <span className="font-bold text-slate-800 text-right">{studentProfile.courseDuration}</span>
+                  </div>
+                )}
+                <div className="flex items-center justify-between gap-2 py-1.5 border-b border-slate-50">
+                  <span className="font-semibold text-slate-400 shrink-0">Batch</span>
+                  <span className="font-bold text-slate-800 text-right">{studentProfile.batch}</span>
                 </div>
-                <div className="flex items-center justify-between py-1.5 border-b border-slate-50">
-                  <span className="font-semibold text-slate-400">Phone / WhatsApp</span>
-                  <span className="font-bold text-slate-800">{studentProfile.phone}</span>
+                <div className="flex items-center justify-between gap-2 py-1.5 border-b border-slate-50">
+                  <span className="font-semibold text-slate-400 shrink-0">Phone / WhatsApp</span>
+                  <span className="font-bold text-slate-800 text-right">{studentProfile.phone}</span>
                 </div>
-                <div className="flex items-center justify-between py-1.5">
-                  <span className="font-semibold text-slate-400">Email</span>
-                  <span className="font-bold text-slate-800">{studentProfile.email}</span>
+                <div className="flex items-center justify-between gap-2 py-1.5 border-b border-slate-50">
+                  <span className="font-semibold text-slate-400 shrink-0">Email</span>
+                  <span className="font-bold text-slate-800 text-right truncate max-w-[200px]">{studentProfile.email}</span>
                 </div>
+                {studentProfile.address && (
+                  <div className="flex items-center justify-between gap-2 py-1.5 border-b border-slate-50">
+                    <span className="font-semibold text-slate-400 shrink-0">Address</span>
+                    <span className="font-bold text-slate-800 text-right">{studentProfile.address}</span>
+                  </div>
+                )}
+                {studentProfile.totalFee !== null && (
+                  <div className="flex items-center justify-between gap-2 py-1.5">
+                    <span className="font-semibold text-slate-400 shrink-0">Fees Status</span>
+                    <span className="font-bold text-slate-800 text-right">
+                      {studentProfile.feesStatus} (Paid ₹{studentProfile.totalPaidFee} / ₹{studentProfile.totalFee})
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1756,111 +1761,151 @@ export default function StudentDashboard({ user, onLogout, onJoinLive }) {
             )}
 
             <div className="space-y-3">
-              {notesList.map((note) => (
-                <div
-                  key={note.noteId}
-                  className="bg-white rounded-[26px] p-5 border border-slate-100 shadow-sm space-y-2 hover:shadow-md transition-all"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
-                      <FiFileText size={18} />
-                    </div>
-                    <div className="flex-1">
-                      <h3 className="text-sm font-bold text-slate-900 leading-snug">{note.title}</h3>
-                      <p className="text-xs text-slate-500 mt-1 line-clamp-2">{note.description}</p>
-                    </div>
-                  </div>
-                  <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
-                    <span className="text-slate-500 font-medium">{note.fileSize} • {note.uploadedDate}</span>
-                    <button
-                      onClick={() => handleDownloadNoteToDevice(note)}
-                      className="px-4 py-1.5 rounded-full bg-slate-900 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm active:scale-95 transition-transform"
-                    >
-                      <FiDownload size={13} />
-                      <span>Download</span>
-                    </button>
-                  </div>
+              {notesList.length === 0 ? (
+                <div className="bg-white rounded-[26px] p-6 border border-slate-100 shadow-sm text-center">
+                  <p className="text-sm font-bold text-slate-700">No study material uploaded yet</p>
+                  <p className="text-xs text-slate-400 mt-1">Notes uploaded by your trainer will appear here automatically.</p>
                 </div>
-              ))}
+              ) : (
+                notesList.map((note) => (
+                  <div
+                    key={note.noteId}
+                    className="bg-white rounded-[26px] p-5 border border-slate-100 shadow-sm space-y-2 hover:shadow-md transition-all"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+                        <FiFileText size={18} />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <h3 className="text-sm font-bold text-slate-900 leading-snug truncate">{note.title}</h3>
+                        <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                          {note.trainerName ? `By ${note.trainerName}` : note.fileName}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+                      <span className="text-slate-500 font-medium">{note.fileSize || '18 KB'} • {note.uploadedDate || 'Today'}</span>
+                      <button
+                        onClick={() => handleDownloadNoteToDevice(note)}
+                        className="px-4 py-1.5 rounded-full bg-slate-900 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm active:scale-95 transition-transform cursor-pointer"
+                      >
+                        <FiDownload size={13} />
+                        <span>Download</span>
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
           </div>
         ) : activeNav === 'lessons' ? (
           /* LESSONS VIEW: LIVE CLASS HERO + SEQUENTIAL UPCOMING CLASSES */
           <>
             {/* 1. Hero Card: Mint Live Class (Exact Match to User Screenshot) */}
-            <div className="relative rounded-[32px] p-6 bg-gradient-to-br from-[#CFEAD9] via-[#D8EFE2] to-[#E5EBD2] shadow-[0_12px_36px_rgba(180,210,195,0.45)] overflow-hidden">
-              {/* Status Dot */}
-              <div className="flex items-center gap-2 mb-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                <span className="text-xs font-bold tracking-wide text-emerald-800">
-                  Live Class in Session
-                </span>
-              </div>
-
-              {/* Class Title */}
-              <h2 className="text-2xl font-black text-slate-900 tracking-tight leading-tight max-w-[65%]">
-                {liveSession?.title || 'AI Prompt Engineering & Meta Ads Scaling'}
-              </h2>
-              <p className="text-xs font-semibold text-slate-700/80 mt-1 max-w-[65%]">
-                Batch: {liveSession?.batch || 'AI & Digital Marketing • Batch 2026-A1'} • {liveSession?.trainerName || 'Prof. Neha Sharma'}
-              </p>
-
-              {/* Step / Progress Indicator with Slider Knob */}
-              <div className="mt-4 space-y-1.5">
-                <div className="text-[11px] font-black text-slate-800 uppercase tracking-wider">
-                  STEP 06/10
-                </div>
-                <div className="relative w-36 h-2 bg-slate-400/30 rounded-full flex items-center">
-                  <div
-                    className="h-full bg-slate-950 rounded-full transition-all duration-300"
-                    style={{ width: '60%' }}
-                  ></div>
-                  <div
-                    className="w-3.5 h-3.5 rounded-full bg-slate-950 absolute -translate-y-[0.5px] shadow-sm transition-all duration-300"
-                    style={{ left: '58%' }}
-                  ></div>
-                </div>
-              </div>
-
-              {/* Play Button & CTA */}
-              <div className="mt-4 flex items-center gap-2 relative z-10">
-                <button
-                  onClick={() => handleJoinLiveClass(liveSession)}
-                  disabled={joinRequestState === 'waiting'}
-                  className="w-12 h-12 rounded-full bg-slate-950 text-white flex items-center justify-center shadow-xl active:scale-90 transition-transform shrink-0"
-                >
-                  {joinRequestState === 'waiting' ? (
-                    <span className="animate-spin text-sm">⌛</span>
-                  ) : (
-                    <FiPlay size={18} className="translate-x-0.5 fill-current" />
-                  )}
-                </button>
-
-                {joinRequestState === 'waiting' ? (
-                  <div className="bg-white/95 backdrop-blur-md px-3 py-1.5 rounded-2xl shadow-sm border border-amber-200/80 flex items-center gap-2 max-w-[58%]">
-                    <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse shrink-0"></span>
-                    <div className="flex flex-col min-w-0">
-                      <span className="text-[11px] font-black text-amber-900 leading-tight truncate">
-                        Waiting for Trainer
-                      </span>
-                      <span className="text-[10px] font-semibold text-amber-700/80 leading-tight truncate">
-                        Approval in progress...
-                      </span>
-                    </div>
-                    <button
-                      onClick={handleCancelJoinRequest}
-                      className="w-5 h-5 rounded-full bg-slate-100 hover:bg-red-100 text-slate-400 hover:text-red-600 flex items-center justify-center shrink-0 ml-1 transition-colors"
-                      title="Cancel Request"
+            {(() => {
+              const nextScheduled = !liveSession && backendUpcomingSessions.length > 0 ? backendUpcomingSessions[0] : null;
+              return (
+                <div className="relative rounded-[32px] p-6 bg-gradient-to-br from-[#CFEAD9] via-[#D8EFE2] to-[#E5EBD2] shadow-[0_12px_36px_rgba(180,210,195,0.45)] overflow-hidden">
+                  {/* Status Dot */}
+                  <div className="flex items-center gap-2 mb-2">
+                    <span
+                      className={`w-2.5 h-2.5 rounded-full ${
+                        liveSession
+                          ? 'bg-emerald-500 animate-pulse'
+                          : nextScheduled
+                          ? 'bg-[#005FE6]'
+                          : 'bg-slate-400'
+                      }`}
+                    ></span>
+                    <span
+                      className={`text-xs font-bold tracking-wide ${
+                        liveSession
+                          ? 'text-emerald-800'
+                          : nextScheduled
+                          ? 'text-[#005FE6]'
+                          : 'text-slate-600'
+                      }`}
                     >
-                      <FiX size={11} strokeWidth={2.5} />
-                    </button>
+                      {liveSession
+                        ? 'Live Class in Session'
+                        : nextScheduled
+                        ? nextScheduled.scheduleBadge || 'Scheduled Class'
+                        : 'No Live Class Running'}
+                    </span>
                   </div>
-                ) : (
-                  <span className="text-xs font-bold text-slate-800 leading-tight">
-                    Tap to Enter Live Stream
-                  </span>
-                )}
-              </div>
+
+                  {/* Class Title */}
+                  <h2 className="text-2xl font-black text-slate-900 tracking-tight leading-tight max-w-[65%]">
+                    {liveSession?.title || nextScheduled?.title || 'No Active Live Class'}
+                  </h2>
+                  <p className="text-xs font-semibold text-slate-700/80 mt-1 max-w-[65%]">
+                    {liveSession
+                      ? `Batch: ${liveSession.batch || 'AI & Digital Marketing'} • ${liveSession.trainerName || 'Faculty Mentor'}`
+                      : nextScheduled
+                      ? `${nextScheduled.timeSlot || 'Scheduled'} • ${nextScheduled.trainerName || 'Faculty Mentor'}`
+                      : 'Scheduled classes will appear here once started by your trainer.'}
+                  </p>
+
+              {liveSession && (
+                <>
+                  {/* Step / Progress Indicator with Slider Knob */}
+                  <div className="mt-4 space-y-1.5">
+                    <div className="text-[11px] font-black text-slate-800 uppercase tracking-wider">
+                      LIVE SESSION
+                    </div>
+                    <div className="relative w-36 h-2 bg-slate-400/30 rounded-full flex items-center">
+                      <div
+                        className="h-full bg-slate-950 rounded-full transition-all duration-300"
+                        style={{ width: '60%' }}
+                      ></div>
+                      <div
+                        className="w-3.5 h-3.5 rounded-full bg-slate-950 absolute -translate-y-[0.5px] shadow-sm transition-all duration-300"
+                        style={{ left: '58%' }}
+                      ></div>
+                    </div>
+                  </div>
+
+                  {/* Play Button & CTA */}
+                  <div className="mt-4 flex items-center gap-2 relative z-10">
+                    <button
+                      onClick={() => handleJoinLiveClass(liveSession)}
+                      disabled={joinRequestState === 'waiting'}
+                      className="w-12 h-12 rounded-full bg-slate-950 text-white flex items-center justify-center shadow-xl active:scale-90 transition-transform shrink-0"
+                    >
+                      {joinRequestState === 'waiting' ? (
+                        <span className="animate-spin text-sm">⌛</span>
+                      ) : (
+                        <FiPlay size={18} className="translate-x-0.5 fill-current" />
+                      )}
+                    </button>
+
+                    {joinRequestState === 'waiting' ? (
+                      <div className="bg-white/95 backdrop-blur-md px-3 py-1.5 rounded-2xl shadow-sm border border-amber-200/80 flex items-center gap-2 max-w-[58%]">
+                        <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse shrink-0"></span>
+                        <div className="flex flex-col min-w-0">
+                          <span className="text-[11px] font-black text-amber-900 leading-tight truncate">
+                            Waiting for Trainer
+                          </span>
+                          <span className="text-[10px] font-semibold text-amber-700/80 leading-tight truncate">
+                            Approval in progress...
+                          </span>
+                        </div>
+                        <button
+                          onClick={handleCancelJoinRequest}
+                          className="w-5 h-5 rounded-full bg-slate-100 hover:bg-red-100 text-slate-400 hover:text-red-600 flex items-center justify-center shrink-0 ml-1 transition-colors"
+                          title="Cancel Request"
+                        >
+                          <FiX size={11} strokeWidth={2.5} />
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="text-xs font-bold text-slate-800 leading-tight">
+                        Tap to Enter Live Stream
+                      </span>
+                    )}
+                  </div>
+                </>
+              )}
 
               {/* 3D AI Digital Marketing Illustration */}
               <div className="absolute right-0 bottom-0 w-36 sm:w-48 md:w-56 h-36 sm:h-48 md:h-56 overflow-hidden pointer-events-none select-none z-0">
@@ -1871,6 +1916,8 @@ export default function StudentDashboard({ user, onLogout, onJoinLive }) {
                 />
               </div>
             </div>
+              );
+            })()}
 
             {/* 2. Sequential Class Schedule (Today -> Tomorrow -> Next Days) */}
             <div className="space-y-4 pt-1">
@@ -1924,77 +1971,84 @@ export default function StudentDashboard({ user, onLogout, onJoinLive }) {
 
               {/* Class Cards List */}
               <div className="space-y-4">
-                {displayedUpcomingClasses.map((item) => (
-                  <div
-                    key={item.id}
-                    className="bg-white rounded-[30px] p-5 border border-slate-100 shadow-[0_6px_24px_rgba(0,0,0,0.04)] flex flex-col gap-3.5 hover:shadow-lg transition-all"
-                  >
-                    {/* Top Row: Tag, Date & Time */}
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div className="flex items-center gap-2">
-                        <span className={`text-[10px] font-black px-3 py-1 rounded-full uppercase tracking-wider ${item.tagBg}`}>
-                          {item.dayLabel}
-                        </span>
-                        <span className="text-xs font-bold text-slate-600 flex items-center gap-1 bg-slate-50 border border-slate-200/60 px-3 py-1 rounded-full">
-                          <FiCalendar size={12} className="text-slate-500" />
-                          <span>{item.dateBadge}</span>
-                        </span>
-                      </div>
-                      <div className="text-xs font-semibold text-slate-600 bg-slate-50 border border-slate-200/60 px-3 py-1 rounded-full flex items-center gap-1.5">
-                        <FiClock size={12} className="text-slate-400" />
-                        <span>{item.timeSlot}</span>
-                      </div>
-                    </div>
-
-                    {/* Middle Row: Icon & Full Title without truncation */}
-                    <div className="flex items-start gap-3.5">
-                      <div className={`w-13 h-13 rounded-2xl ${item.iconBg} flex items-center justify-center font-bold shrink-0 shadow-xs mt-0.5`}>
-                        {renderLessonIcon(item.iconType)}
-                      </div>
-
-                      <div className="flex-1 min-w-0">
-                        <h4 className="text-[15px] font-extrabold text-slate-900 leading-snug">
-                          {item.title}
-                        </h4>
-                        <div className="text-xs text-slate-500 font-medium mt-1.5 flex items-center gap-2 flex-wrap">
-                          <span className="text-emerald-700 font-bold bg-emerald-50 border border-emerald-100 px-2 py-0.5 rounded-md text-[11px]">
-                            {item.category}
+                {displayedUpcomingClasses.length === 0 ? (
+                  <div className="bg-white rounded-[24px] p-6 text-center border border-slate-100 shadow-xs">
+                    <p className="text-sm font-bold text-slate-700">No upcoming classes scheduled</p>
+                    <p className="text-xs text-slate-400 mt-1">New sessions scheduled by your trainer will appear here.</p>
+                  </div>
+                ) : (
+                  displayedUpcomingClasses.map((item) => (
+                    <div
+                      key={item.id}
+                      className="bg-white rounded-[30px] p-5 border border-slate-100 shadow-[0_6px_24px_rgba(0,0,0,0.04)] flex flex-col gap-3.5 hover:shadow-lg transition-all"
+                    >
+                      {/* Top Row: Tag, Date & Time */}
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2">
+                          <span className={`text-[10px] font-black px-3 py-1 rounded-full uppercase tracking-wider ${item.tagBg}`}>
+                            {item.dayLabel}
                           </span>
-                          <span>•</span>
-                          <span className="text-slate-600 font-medium">{item.trainer}</span>
+                          <span className="text-xs font-bold text-slate-600 flex items-center gap-1 bg-slate-50 border border-slate-200/60 px-3 py-1 rounded-full">
+                            <FiCalendar size={12} className="text-slate-500" />
+                            <span>{item.dateBadge}</span>
+                          </span>
+                        </div>
+                        <div className="text-xs font-semibold text-slate-600 bg-slate-50 border border-slate-200/60 px-3 py-1 rounded-full flex items-center gap-1.5">
+                          <FiClock size={12} className="text-slate-400" />
+                          <span>{item.timeSlot}</span>
                         </div>
                       </div>
-                    </div>
 
-                    {/* Bottom Action Row */}
-                    <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
-                      <span className="text-xs font-semibold text-slate-400">
-                        {item.isLive ? '🔴 Live Session In Progress' : 'Starts at ' + item.timeSlot.split('–')[0].trim()}
-                      </span>
+                      {/* Middle Row: Icon & Full Title without truncation */}
+                      <div className="flex items-start gap-3.5">
+                        <div className={`w-13 h-13 rounded-2xl ${item.iconBg} flex items-center justify-center font-bold shrink-0 shadow-xs mt-0.5`}>
+                          {renderLessonIcon(item.iconType)}
+                        </div>
 
-                      {item.isLive ? (
-                        <button
-                          onClick={() => handleJoinLiveClass(liveSession)}
-                          className="px-5 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs flex items-center gap-2 shadow-md shadow-emerald-600/20 active:scale-95 transition-transform"
-                        >
-                          <span className="w-2 h-2 rounded-full bg-white animate-pulse"></span>
-                          <span>Join Live Class</span>
-                        </button>
-                      ) : (
-                        <button
-                          onClick={() => {
-                            setReminderToast(`Reminder set for "${item.title}" on ${item.dateBadge}!`);
-                            setTimeout(() => setReminderToast(''), 3500);
-                          }}
-                          className="px-4 py-2 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs flex items-center gap-1.5 active:scale-95 transition-transform"
-                        >
-                          <FiBell size={13} className="text-amber-500 fill-current" />
-                          <span>Set Reminder</span>
-                        </button>
-                      )}
+                        <div className="flex-1 min-w-0">
+                          <h4 className="text-[15px] font-extrabold text-slate-900 leading-snug">
+                            {item.title}
+                          </h4>
+                          <div className="text-xs text-slate-500 font-medium mt-1.5 flex items-center gap-2 flex-wrap">
+                            <span className="text-emerald-700 font-bold bg-emerald-50 border border-emerald-100 px-2 py-0.5 rounded-md text-[11px]">
+                              {item.category}
+                            </span>
+                            <span>•</span>
+                            <span className="text-slate-600 font-medium">{item.trainer}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Bottom Action Row */}
+                      <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
+                        <span className="text-xs font-semibold text-slate-400">
+                          {item.isLive ? '🔴 Live Session In Progress' : 'Starts at ' + item.timeSlot.split('–')[0].trim()}
+                        </span>
+
+                        {item.isLive ? (
+                          <button
+                            onClick={() => handleJoinLiveClass(liveSession)}
+                            className="px-5 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs flex items-center gap-2 shadow-md shadow-emerald-600/20 active:scale-95 transition-transform"
+                          >
+                            <span className="w-2 h-2 rounded-full bg-white animate-pulse"></span>
+                            <span>Join Live Class</span>
+                          </button>
+                        ) : (
+                          <button
+                            onClick={() => {
+                              setReminderToast(`Reminder set for "${item.title}" on ${item.dateBadge}!`);
+                              setTimeout(() => setReminderToast(''), 3500);
+                            }}
+                            className="px-4 py-2 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs flex items-center gap-1.5 active:scale-95 transition-transform"
+                          >
+                            <FiBell size={13} className="text-amber-500 fill-current" />
+                            <span>Set Reminder</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  ))
+                )}
               </div>
             </div>
           </>
@@ -2390,10 +2444,10 @@ export default function StudentDashboard({ user, onLogout, onJoinLive }) {
 
               <div>
                 <h4 className="text-base font-black text-slate-900">
-                  {selectedSession?.title || liveSession?.title || 'AI Prompt Engineering & Meta Ads Scaling'}
+                  {selectedSession?.title || liveSession?.title || 'Live Class'}
                 </h4>
                 <p className="text-xs font-semibold text-slate-500 mt-1">
-                  Trainer: {selectedSession?.trainerName || liveSession?.trainerName || 'Prof. Neha Sharma'}
+                  Trainer: {selectedSession?.trainerName || liveSession?.trainerName || 'Faculty Mentor'}
                 </p>
               </div>
 

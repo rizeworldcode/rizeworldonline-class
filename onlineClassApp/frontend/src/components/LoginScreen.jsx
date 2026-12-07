@@ -14,8 +14,8 @@ import {
 
 export default function LoginScreen({ onLoginSuccess }) {
   const [role, setRole] = useState('student'); // 'student' | 'trainer'
-  const [instituteId, setInstituteId] = useState('RW-STU-2026');
-  const [password, setPassword] = useState('rize12345');
+  const [instituteId, setInstituteId] = useState('');
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -28,13 +28,8 @@ export default function LoginScreen({ onLoginSuccess }) {
   const handleRoleSwitch = (selectedRole) => {
     setRole(selectedRole);
     setErrorMsg('');
-    if (selectedRole === 'student') {
-      setInstituteId('RW-STU-2026');
-      setPassword('rize12345');
-    } else {
-      setInstituteId('RW-TRN-104');
-      setPassword('trainer123');
-    }
+    setInstituteId('');
+    setPassword('');
   };
 
   const handleSubmit = async (e) => {
@@ -62,44 +57,7 @@ export default function LoginScreen({ onLoginSuccess }) {
         onLoginSuccess(data);
       }
     } catch (err) {
-      // Offline fallback for seamless standalone demo
-      const normId = instituteId.trim().toUpperCase();
-      const offlineStudents = {
-        'RW-STU-2026': { name: 'Aarav Kumar', attendanceRate: 94 },
-        'RW-STU-2027': { name: 'Priya Sharma', attendanceRate: 97 },
-        'RW-STU-2028': { name: 'Rohan Mehta', attendanceRate: 91 },
-        'RW-STU-2029': { name: 'Ananya Patel', attendanceRate: 96 },
-        'RW-STU-2030': { name: 'Kabir Singh', attendanceRate: 89 },
-        'RW-STU-2031': { name: 'Sneha Gupta', attendanceRate: 95 },
-        'RW-STU-2032': { name: 'Aditya Verma', attendanceRate: 92 },
-        'RW-STU-2033': { name: 'Ishita Roy', attendanceRate: 98 },
-        'RW-STU-2034': { name: 'Vikram Joshi', attendanceRate: 90 },
-      };
-      if (role === 'student' && (offlineStudents[normId] || normId.startsWith('RW-STU'))) {
-        const student = offlineStudents[normId] || { name: 'Aarav Kumar', attendanceRate: 94 };
-        onLoginSuccess({
-          token: 'offline-demo-jwt-student',
-          user: {
-            instituteId: normId || 'RW-STU-2026',
-            name: student.name,
-            role: 'student',
-            batch: 'AI & Digital Marketing',
-            attendanceRate: student.attendanceRate,
-          },
-        });
-      } else if (role === 'trainer' && (normId === 'RW-TRN-104' || normId.startsWith('RW-TRN'))) {
-        onLoginSuccess({
-          token: 'offline-demo-jwt-trainer',
-          user: {
-            instituteId: 'RW-TRN-104',
-            name: 'Prof. Neha Sharma',
-            role: 'trainer',
-            batch: 'Senior Faculty • AI & Growth Marketing',
-          },
-        });
-      } else {
-        setErrorMsg('Cannot reach server. Use Student ID RW-STU-2026 or Trainer ID RW-TRN-104.');
-      }
+      setErrorMsg('Unable to connect to RizeWorld server. Please check backend connection on port 5001.');
     } finally {
       setLoading(false);
     }
@@ -175,7 +133,7 @@ export default function LoginScreen({ onLoginSuccess }) {
               type="text"
               value={instituteId}
               onChange={(e) => setInstituteId(e.target.value)}
-              placeholder={role === 'student' ? 'Student ID (RW-STU-2026)' : 'Trainer ID (RW-TRN-104)'}
+              placeholder={role === 'student' ? 'Student ID (e.g. RW-6678)' : 'Trainer ID (e.g. RW-TRN-104)'}
               required
               className="w-full pl-11 pr-4 py-3 rounded-2xl bg-slate-50 border border-slate-200 text-slate-900 text-xs font-semibold placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 transition"
             />

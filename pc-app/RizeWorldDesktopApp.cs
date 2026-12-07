@@ -11,14 +11,18 @@ namespace RizeWorldDesktop
     {
         private static readonly string[] BackendHosts = new string[]
         {
-            "http://192.168.31.223:5001",
+            "http://192.168.31.19:5001",
+            "http://192.168.31.17:5001",
             "http://localhost:5001",
-            "http://127.0.0.1:5001"
+            "http://127.0.0.1:5001",
+            "http://192.168.31.223:5001"
         };
 
         private static readonly string[] DevHosts = new string[]
         {
             "http://localhost:5174",
+            "http://192.168.31.19:5174",
+            "http://192.168.31.17:5174",
             "http://192.168.31.223:5174"
         };
 
@@ -34,7 +38,7 @@ namespace RizeWorldDesktop
             while (string.IsNullOrEmpty(targetUrl))
             {
                 DialogResult res = MessageBox.Show(
-                    "RizeWorld Live Class server abhi reachable nahi hai (192.168.31.223:5001).\n\n" +
+                    "RizeWorld Live Class server abhi reachable nahi hai (192.168.31.17:5001 / localhost:5001).\n\n" +
                     "Kripya ensure karein ki host PC par RizeWorld backend server chal raha hai aur aap same Wi-Fi par hain.",
                     "RizeWorld Live Class - Server Offline",
                     MessageBoxButtons.RetryCancel,

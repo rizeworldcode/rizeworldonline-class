@@ -454,6 +454,8 @@ export default function LiveClassRoom({ user, session, onLeave }) {
 
   // Audio / Video / Screen Share Live Hardware States
   const [isMicOn, setIsMicOn] = useState(false);
+  const [isForceMutedByTrainer, setIsForceMutedByTrainer] = useState(false);
+  const [mutedStudentIds, setMutedStudentIds] = useState([]);
   const [isCameraOn, setIsCameraOn] = useState(false);
   const [cameraFacing, setCameraFacing] = useState('user'); // 'user' (front) | 'environment' (back)
   const [micVolume, setMicVolume] = useState(0); // 0 - 100 live mic level meter
@@ -495,62 +497,34 @@ export default function LiveClassRoom({ user, session, onLeave }) {
   const videoIntervalRef = useRef(null);
   const audioContextRef = useRef(null);
   const micAnimFrameRef = useRef(null);
+  const micProcessorRef = useRef(null);
+  const micGainRef = useRef(null);
   const mediaRecorderRef = useRef(null);
+  const playbackCtxRef = useRef(null);
+  const nextAudioTimeRef = useRef(0);
   const displayStreamRef = useRef(null);
   const screenVideoIntervalRef = useRef(null);
+  const hiddenScreenVideoRef = useRef(null);
   const fileInputRef = useRef(null);
+  const [isLocalScreenSharing, setIsLocalScreenSharing] = useState(false);
+  const isLocalScreenSharingRef = useRef(false);
+  const [screenPresenterName, setScreenPresenterName] = useState('');
 
-  // Ask Trainer Q&A State
-  const [messages, setMessages] = useState([
-    {
-      id: 'demo-1',
-      studentId: 'RW-STU-2026',
-      sender: 'Aarav Kumar',
-      fromRole: 'student',
-      text: 'Sir, please repeat last point regarding Meta Advantage+ audience targeting.',
-      timestamp: '12:18 PM',
-    },
-    {
-      id: 'demo-2',
-      studentId: 'RW-STU-2026',
-      sender: 'Prof. Neha Sharma',
-      fromRole: 'trainer',
-      text: 'Sure Aarav! Advantage+ automatically tests combinations of creative and placement for lowest CPA.',
-      timestamp: '12:20 PM',
-    },
-  ]);
+  // Ask Trainer Q&A State (Real messages only)
+  const [messages, setMessages] = useState([]);
   const [questionInput, setQuestionInput] = useState('');
 
   // Trainer Q&A management (Trainer views questions grouped by student)
-  const [trainerQuestionsByStudent, setTrainerQuestionsByStudent] = useState({
-    'RW-STU-2026': [
-      {
-        id: 'demo-1',
-        studentId: 'RW-STU-2026',
-        sender: 'Aarav Kumar',
-        fromRole: 'student',
-        text: 'Sir, please repeat last point regarding Meta Advantage+ audience targeting.',
-        timestamp: '12:18 PM',
-      },
-      {
-        id: 'demo-2',
-        studentId: 'RW-STU-2026',
-        sender: 'Prof. Neha Sharma',
-        fromRole: 'trainer',
-        text: 'Sure Aarav! Advantage+ automatically tests combinations of creative and placement for lowest CPA.',
-        timestamp: '12:20 PM',
-      },
-    ],
-  });
-  const [selectedStudentId, setSelectedStudentId] = useState(session?.selectedStudentId || 'RW-STU-2026');
+  const [trainerQuestionsByStudent, setTrainerQuestionsByStudent] = useState({});
+  const [selectedStudentId, setSelectedStudentId] = useState(session?.selectedStudentId || '');
   const [trainerReplyInput, setTrainerReplyInput] = useState('');
   const [incomingQuestionToast, setIncomingQuestionToast] = useState(null);
   const [unreadQaCount, setUnreadQaCount] = useState(0);
   const [incomingReplyToast, setIncomingReplyToast] = useState(null);
   const questionToastTimerRef = useRef(null);
   const replyToastTimerRef = useRef(null);
-  const seenQuestionIdsRef = useRef(new Set(['demo-1', 'demo-2']));
-  const seenReplyIdsRef = useRef(new Set(['demo-1', 'demo-2']));
+  const seenQuestionIdsRef = useRef(new Set());
+  const seenReplyIdsRef = useRef(new Set());
 
   const triggerQuestionToast = useCallback((msg) => {
     if (!msg || !msg.text) return;
@@ -596,6 +570,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
   const [penSize, setPenSize] = useState(3);
   const [eraserSize, setEraserSize] = useState(4);
   const [showGrid, setShowGrid] = useState(false);
+  const [whiteboardSlide, setWhiteboardSlide] = useState(null);
   const [pipMinimized, setPipMinimized] = useState(false);
   const [isWhiteboardFullScreen, setIsWhiteboardFullScreen] = useState(false);
   const [isScreenShareFullScreen, setIsScreenShareFullScreen] = useState(false);
@@ -614,7 +589,58 @@ export default function LiveClassRoom({ user, session, onLeave }) {
   const lastTapTimeRef = useRef(0);
   const trainerCanvasDimsRef = useRef({ w: 0, h: 0 });
 
-  // Sequential audio playback queue (prevents stutter, lag, and voice overlapping)
+  // Ultra-low-latency Web Audio PCM playback (~80-130ms, zero gap, auto jitter-catchup)
+  const playPcmChunk = useCallback((pcmData, sampleRate = 16000) => {
+    if (!pcmData) return;
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!playbackCtxRef.current || playbackCtxRef.current.state === 'closed') {
+        playbackCtxRef.current = new AudioCtx();
+        nextAudioTimeRef.current = 0;
+      }
+      const ctx = playbackCtxRef.current;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+
+      let int16;
+      if (pcmData instanceof ArrayBuffer) {
+        int16 = new Int16Array(pcmData);
+      } else if (ArrayBuffer.isView(pcmData)) {
+        int16 = new Int16Array(pcmData.buffer, pcmData.byteOffset, Math.floor(pcmData.byteLength / 2));
+      } else if (typeof pcmData === 'string') {
+        const bin = atob(pcmData);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+        int16 = new Int16Array(bytes.buffer);
+      } else {
+        return;
+      }
+      if (!int16.length) return;
+
+      const sr = Number(sampleRate) || 16000;
+      const audioBuffer = ctx.createBuffer(1, int16.length, sr);
+      const floatChannel = audioBuffer.getChannelData(0);
+      for (let i = 0; i < int16.length; i += 1) {
+        floatChannel[i] = int16[i] / 32768;
+      }
+
+      const now = ctx.currentTime;
+      // Anti-lag catch-up: never let audio queue drift more than 280ms behind live
+      if (nextAudioTimeRef.current < now || nextAudioTimeRef.current - now > 0.28) {
+        nextAudioTimeRef.current = now + 0.025;
+      }
+
+      const src = ctx.createBufferSource();
+      src.buffer = audioBuffer;
+      src.connect(ctx.destination);
+      src.start(nextAudioTimeRef.current);
+      nextAudioTimeRef.current += audioBuffer.duration;
+    } catch (e) {}
+  }, []);
+
+  // Sequential audio playback queue for native WAV fallback (tightly capped to prevent lag)
   const audioQueueRef = useRef([]);
   const isPlayingAudioRef = useRef(false);
 
@@ -624,8 +650,8 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       return;
     }
     isPlayingAudioRef.current = true;
-    if (audioQueueRef.current.length > 8) {
-      audioQueueRef.current = audioQueueRef.current.slice(-4);
+    if (audioQueueRef.current.length > 2) {
+      audioQueueRef.current = audioQueueRef.current.slice(-1);
     }
     const chunk = audioQueueRef.current.shift();
     try {
@@ -837,10 +863,23 @@ export default function LiveClassRoom({ user, session, onLeave }) {
     }
   }, [mainMode, activeTab, isWhiteboardFullScreen, redrawAllHistory]);
 
-  // Initialize Socket.io Connection
+  const mainModeRef = useRef(mainMode);
+  const isCameraOnRef = useRef(isCameraOn);
+  const isMicOnRef = useRef(isMicOn);
+  useEffect(() => {
+    mainModeRef.current = mainMode;
+  }, [mainMode]);
+  useEffect(() => {
+    isCameraOnRef.current = isCameraOn;
+  }, [isCameraOn]);
+  useEffect(() => {
+    isMicOnRef.current = isMicOn;
+  }, [isMicOn]);
+
+  // Initialize Socket.io Connection (WebSocket-first for lowest audio/video latency)
   useEffect(() => {
     const socket = io(apiHost, {
-      transports: ['polling', 'websocket'],
+      transports: ['websocket', 'polling'],
     });
     socketRef.current = socket;
 
@@ -850,27 +889,48 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         user: {
           instituteId: myInstituteId,
           name: myDisplayName,
-          role: user?.role || (isTrainer ? 'trainer' : 'student'),
+          role: isTrainer ? 'trainer' : (user?.role || 'student'),
           avatar: myAvatarUrl,
         },
       });
+      if (isTrainer) {
+        if (mainModeRef.current && mainModeRef.current !== 'video') {
+          socket.emit('switch_mode', { roomId, mode: mainModeRef.current });
+        }
+        if (isCameraOnRef.current || isMicOnRef.current) {
+          socket.emit('media_state', {
+            roomId,
+            isMicOn: isMicOnRef.current,
+            isCameraOn: isCameraOnRef.current,
+            senderId: myInstituteId,
+            senderRole: 'trainer',
+            senderName: myDisplayName,
+          });
+        }
+      }
     });
 
-    socket.on('room_state', ({ participantCount: count, mode, participants, trainerCameraOn, trainerMicOn, latestTrainerVideoFrame, isScreenSharing, latestScreenFrame }) => {
+    socket.on('room_state', ({ participantCount: count, mode, participants, trainerCameraOn, trainerMicOn, latestTrainerVideoFrame, isScreenSharing, latestScreenFrame, screenPresenterName: rPresenterName, showGrid: rGrid, whiteboardSlide: rSlide, mutedStudents }) => {
       if (count) setParticipantCount(count);
-      if (mode) setMainMode(mode === 'screen' && !isScreenSharing && !latestScreenFrame ? 'video' : mode);
+      if (Array.isArray(mutedStudents)) setMutedStudentIds(mutedStudents);
+      if (mode && !isTrainer) {
+        setMainMode(mode);
+      }
+      if (typeof rGrid === 'boolean') setShowGrid(rGrid);
+      if (rSlide !== undefined) setWhiteboardSlide(rSlide || null);
+      if (typeof isScreenSharing === 'boolean') setIsSystemScreenSharing(isScreenSharing);
+      if (rPresenterName) setScreenPresenterName(rPresenterName);
+      if (latestScreenFrame) {
+        setSharedScreenFrame(latestScreenFrame);
+        setIsSystemScreenSharing(true);
+        setMainMode('screen');
+      }
       if (!isTrainer) {
         if (typeof trainerMicOn === 'boolean') setRemoteTrainerMicOn(trainerMicOn);
         if (typeof trainerCameraOn === 'boolean') setRemoteTrainerCameraOn(trainerCameraOn);
         if (latestTrainerVideoFrame) {
           setRemoteVideoFrame(latestTrainerVideoFrame);
           setRemoteTrainerCameraOn(true);
-        }
-        if (typeof isScreenSharing === 'boolean') setIsSystemScreenSharing(isScreenSharing);
-        if (latestScreenFrame) {
-          setSharedScreenFrame(latestScreenFrame);
-          setIsSystemScreenSharing(true);
-          setMainMode('screen');
         }
       }
       if (participants && Array.isArray(participants) && participants.length > 0) {
@@ -983,27 +1043,27 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       }
     });
 
-    // Receive live Cross-App Screen Share frame from Trainer
-    socket.on('screen_frame', ({ frame }) => {
+    // Receive live Cross-App Screen Share frame (from Trainer OR Student — syncs to BOTH!)
+    socket.on('screen_frame', ({ frame, presenterName }) => {
       if (frame) {
         setSharedScreenFrame(frame);
         setIsSystemScreenSharing(true);
-        if (!isTrainer) {
-          setMainMode('screen');
-        }
+        if (presenterName) setScreenPresenterName(presenterName);
+        setMainMode('screen');
       }
     });
 
-    socket.on('screen_share_state', ({ active }) => {
+    socket.on('screen_share_state', ({ active, presenterName }) => {
       setIsSystemScreenSharing(!!active);
-      if (active && !isTrainer) {
+      if (active) {
+        if (presenterName) setScreenPresenterName(presenterName);
         setMainMode('screen');
-      }
-      if (!active) {
+      } else {
+        setIsLocalScreenSharing(false);
+        isLocalScreenSharingRef.current = false;
         setSharedScreenFrame(null);
-        if (!isTrainer) {
-          setMainMode((m) => (m === 'screen' ? 'video' : m));
-        }
+        setScreenPresenterName('');
+        setMainMode((m) => (m === 'screen' ? 'video' : m));
       }
     });
 
@@ -1066,7 +1126,16 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       }));
     });
 
-    // Receive and play live Microphone / Internal Screen Audio Chunk sequentially without stutter or self-echo
+    // Receive and play ultra-low-latency PCM voice stream
+    socket.on('pcm_audio', ({ pcm, sr, senderId }) => {
+      const myId = user?.instituteId || (isTrainer ? 'RW-TRN-104' : 'RW-STU-2026');
+      if (senderId && senderId === myId) return;
+      if (pcm) {
+        playPcmChunk(pcm, sr);
+      }
+    });
+
+    // Receive and play live Internal Screen / Fallback Audio Chunk sequentially without stutter or self-echo
     socket.on('audio_chunk', ({ audio, senderId }) => {
       const myId = user?.instituteId || (isTrainer ? 'RW-TRN-104' : 'RW-STU-2026');
       if (senderId && senderId === myId) return; // Prevent self-voice feedback
@@ -1084,6 +1153,10 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       if (typeof gState === 'boolean') {
         setShowGrid(gState);
       }
+    });
+
+    socket.on('whiteboard_slide', ({ slide }) => {
+      setWhiteboardSlide(slide || null);
     });
 
     // Receive raised hands list snapshot
@@ -1228,6 +1301,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       redoStackRef.current = [];
       setCanUndo(false);
       setCanRedo(false);
+      setWhiteboardSlide(null);
       trainerCanvasDimsRef.current = { w: 0, h: 0 };
       const canvas = canvasRef.current;
       if (canvas) {
@@ -1237,8 +1311,47 @@ export default function LiveClassRoom({ user, session, onLeave }) {
     });
 
     socket.on('class_ended', () => {
-      alert('The trainer has ended this live class.');
+      alert('The trainer has paused this live stream.');
       onLeave();
+    });
+
+    socket.on('force_mute', ({ studentId }) => {
+      const targetUpper = String(studentId || '').trim().toUpperCase();
+      const myUpper = String(myInstituteId || '').trim().toUpperCase();
+      if (!isTrainer && (!targetUpper || targetUpper === myUpper)) {
+        setIsForceMutedByTrainer(true);
+        if (micStreamRef.current) {
+          stopMicStream();
+        } else {
+          setIsMicOn(false);
+          isMicOnRef.current = false;
+        }
+        setMediaStatusMsg('Trainer muted your microphone.');
+        setTimeout(() => setMediaStatusMsg(''), 3500);
+      }
+    });
+
+    socket.on('force_unmute', ({ studentId }) => {
+      const targetUpper = String(studentId || '').trim().toUpperCase();
+      const myUpper = String(myInstituteId || '').trim().toUpperCase();
+      if (!isTrainer && (!targetUpper || targetUpper === myUpper)) {
+        setIsForceMutedByTrainer(false);
+        setMediaStatusMsg('Trainer unmuted you — you can turn on your mic now.');
+        setTimeout(() => setMediaStatusMsg(''), 3500);
+      }
+    });
+
+    socket.on('removed_from_class', ({ studentId, message }) => {
+      const targetUpper = String(studentId || '').trim().toUpperCase();
+      const myUpper = String(myInstituteId || '').trim().toUpperCase();
+      if (!isTrainer && (!targetUpper || targetUpper === myUpper)) {
+        try {
+          if (micStreamRef.current) stopMicStream();
+          if (cameraStreamRef.current) stopCameraStream();
+        } catch (e) {}
+        alert(message || 'You have been removed from the live class by the trainer.');
+        onLeave();
+      }
     });
 
     socket.on('reaction_received', (reaction) => {
@@ -1540,16 +1653,136 @@ export default function LiveClassRoom({ user, session, onLeave }) {
     redrawAllHistory(actionsHistoryRef.current);
   };
 
+  // Guaranteed HTTP live-state fallback sync (ensures mode, camera, screen share & whiteboard never desync)
+  useEffect(() => {
+    if (!apiHost || !roomId) return;
+    let cancelled = false;
+
+    const pollLiveState = async () => {
+      try {
+        const res = await fetch(`${apiHost}/api/sessions/${roomId}/live-state`);
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        if (!data.success || cancelled) return;
+
+        if (!isTrainer) {
+          const myUpper = String(myInstituteId || '').trim().toUpperCase();
+          if (Array.isArray(data.removedStudents) && data.removedStudents.includes(myUpper)) {
+            try {
+              if (micStreamRef.current) stopMicStream();
+              if (cameraStreamRef.current) stopCameraStream();
+            } catch (e) {}
+            alert('You have been removed from the live class by the trainer.');
+            onLeave();
+            return;
+          }
+          if (Array.isArray(data.mutedStudents)) {
+            const mutedNow = data.mutedStudents.includes(myUpper);
+            setIsForceMutedByTrainer((prev) => {
+              if (mutedNow && !prev) {
+                if (micStreamRef.current) stopMicStream();
+                setMediaStatusMsg('Trainer muted your microphone.');
+                setTimeout(() => setMediaStatusMsg(''), 3500);
+              }
+              return mutedNow;
+            });
+          }
+        } else if (Array.isArray(data.mutedStudents)) {
+          setMutedStudentIds(data.mutedStudents);
+        }
+
+        if (!isTrainer && data.mode) {
+          setMainMode((prev) => (prev === data.mode ? prev : data.mode));
+        }
+        if (!isTrainer) {
+          if (typeof data.trainerMicOn === 'boolean') setRemoteTrainerMicOn(data.trainerMicOn);
+          if (typeof data.trainerCameraOn === 'boolean') {
+            setRemoteTrainerCameraOn(data.trainerCameraOn);
+            if (!data.trainerCameraOn) setRemoteVideoFrame(null);
+          }
+          if (data.trainerCameraOn && data.latestTrainerVideoFrame) {
+            setRemoteVideoFrame(data.latestTrainerVideoFrame);
+          }
+        }
+        if (data.isScreenSharing && data.latestScreenFrame) {
+          setIsSystemScreenSharing(true);
+          setSharedScreenFrame(data.latestScreenFrame);
+          if (data.screenPresenterName) setScreenPresenterName(data.screenPresenterName);
+          if (mainModeRef.current !== 'whiteboard') {
+            setMainMode('screen');
+          }
+        } else if (data.isScreenSharing === false && !isLocalScreenSharingRef.current) {
+          setIsSystemScreenSharing(false);
+          setSharedScreenFrame(null);
+          setScreenPresenterName('');
+          if (!isTrainer) {
+            setMainMode((m) => (m === 'screen' && data.mode !== 'screen' ? data.mode || 'video' : m));
+          }
+        }
+        if (!isTrainer) {
+          if (typeof data.showGrid === 'boolean') setShowGrid(data.showGrid);
+          if (data.whiteboardSlide !== undefined) setWhiteboardSlide(data.whiteboardSlide || null);
+
+          if (
+            typeof data.whiteboardActionsCount === 'number' &&
+            data.whiteboardActionsCount !== actionsHistoryRef.current.length
+          ) {
+            const wbRes = await fetch(`${apiHost}/api/sessions/${roomId}/whiteboard`);
+            if (wbRes.ok && !cancelled) {
+              const wbData = await wbRes.json();
+              if (wbData.success && Array.isArray(wbData.actions)) {
+                actionsHistoryRef.current = wbData.actions;
+                redrawAllHistory(actionsHistoryRef.current);
+              }
+            }
+          }
+        }
+      } catch (e) {}
+    };
+
+    pollLiveState();
+    const timer = setInterval(pollLiveState, 1500);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [isTrainer, apiHost, roomId, redrawAllHistory]);
+
+  const handleSetShowGrid = useCallback(
+    (valOrFn) => {
+      setShowGrid((prev) => {
+        const next = typeof valOrFn === 'function' ? valOrFn(prev) : Boolean(valOrFn);
+        if (isTrainer && socketRef.current) {
+          socketRef.current.emit('whiteboard_grid', { roomId, showGrid: next });
+        }
+        return next;
+      });
+    },
+    [isTrainer, roomId]
+  );
+
+  const handleUploadWhiteboardSlide = useCallback(
+    (slide) => {
+      setWhiteboardSlide(slide || null);
+      if (isTrainer && socketRef.current) {
+        socketRef.current.emit('whiteboard_slide', { roomId, slide: slide || null });
+      }
+    },
+    [isTrainer, roomId]
+  );
+
   // Clear entire whiteboard
   const handleClearWhiteboard = () => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (canvas) {
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
     actionsHistoryRef.current = [];
     redoStackRef.current = [];
     setCanUndo(false);
     setCanRedo(false);
+    setWhiteboardSlide(null);
     trainerCanvasDimsRef.current = { w: 0, h: 0 };
     if (socketRef.current) {
       socketRef.current.emit('whiteboard_clear', { roomId });
@@ -1594,8 +1827,18 @@ export default function LiveClassRoom({ user, session, onLeave }) {
     setIsScreenShareFullScreen(false);
     setIsWhiteboardFullScreen(false);
     setMainMode(mode);
-    if (isTrainer && socketRef.current) {
-      socketRef.current.emit('switch_mode', { roomId, mode });
+    mainModeRef.current = mode;
+    if (isTrainer) {
+      if (socketRef.current) {
+        socketRef.current.emit('switch_mode', { roomId, mode });
+      }
+      if (apiHost) {
+        fetch(`${apiHost}/api/sessions/${roomId}/mode`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode }),
+        }).catch(() => {});
+      }
     }
   };
 
@@ -1603,16 +1846,28 @@ export default function LiveClassRoom({ user, session, onLeave }) {
   // 1. REAL CAMERA VIDEO CALL (Hardware getUserMedia + Live Socket Frame Relay)
   // =========================================================================
   const attachStreamToVideos = useCallback((stream) => {
+    if (hiddenCamVideoRef.current && stream) {
+      if (hiddenCamVideoRef.current.srcObject !== stream) {
+        hiddenCamVideoRef.current.srcObject = stream;
+      }
+      hiddenCamVideoRef.current.play().catch(() => { });
+    }
     if (localVideoRef.current && stream) {
-      localVideoRef.current.srcObject = stream;
+      if (localVideoRef.current.srcObject !== stream) {
+        localVideoRef.current.srcObject = stream;
+      }
       localVideoRef.current.play().catch(() => { });
     }
     if (pipVideoRef.current && stream) {
-      pipVideoRef.current.srcObject = stream;
+      if (pipVideoRef.current.srcObject !== stream) {
+        pipVideoRef.current.srcObject = stream;
+      }
       pipVideoRef.current.play().catch(() => { });
     }
     if (expandedVideoRef.current && stream) {
-      expandedVideoRef.current.srcObject = stream;
+      if (expandedVideoRef.current.srcObject !== stream) {
+        expandedVideoRef.current.srcObject = stream;
+      }
       expandedVideoRef.current.play().catch(() => { });
     }
   }, []);
@@ -1846,21 +2101,22 @@ export default function LiveClassRoom({ user, session, onLeave }) {
     }
     if (hiddenCamVideoRef.current) {
       hiddenCamVideoRef.current.srcObject = null;
-      hiddenCamVideoRef.current = null;
     }
     setIsCameraOn(false);
+    isCameraOnRef.current = false;
     setExpandedTileId((curr) => (curr === myInstituteId ? null : curr));
+    const effectiveRole = isTrainer ? 'trainer' : (user?.role || 'student');
     if (socketRef.current) {
       socketRef.current.emit('media_state', {
         roomId,
         isMicOn,
         isCameraOn: false,
         senderId: myInstituteId,
-        senderRole: user?.role || 'student',
+        senderRole: effectiveRole,
         senderName: myDisplayName,
       });
     }
-  }, [roomId, isMicOn, user, myInstituteId, myDisplayName]);
+  }, [roomId, isMicOn, isTrainer, user, myInstituteId, myDisplayName]);
 
   const startCameraStream = useCallback(
     async (facing = cameraFacing) => {
@@ -1872,36 +2128,44 @@ export default function LiveClassRoom({ user, session, onLeave }) {
           cameraStreamRef.current.getTracks().forEach((t) => t.stop());
         }
 
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: facing,
-            width: { ideal: 960 },
-            height: { ideal: 720 },
-          },
-          audio: false,
-        });
+        let stream = null;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: facing,
+              width: { ideal: 640 },
+              height: { ideal: 480 },
+            },
+            audio: false,
+          });
+        } catch (firstErr) {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: false,
+          });
+        }
 
         cameraStreamRef.current = stream;
         setIsCameraOn(true);
-        setMediaStatusMsg('Your Camera is ON (Tap expand on PiP to view full screen)');
-        setTimeout(() => setMediaStatusMsg(''), 3000);
+        isCameraOnRef.current = true;
+        setMediaStatusMsg('Camera is ON — streaming live to class');
+        setTimeout(() => setMediaStatusMsg(''), 2500);
 
-        const bgVid = document.createElement('video');
-        bgVid.muted = true;
-        bgVid.playsInline = true;
-        bgVid.srcObject = stream;
-        bgVid.play().catch(() => { });
-        hiddenCamVideoRef.current = bgVid;
+        if (hiddenCamVideoRef.current) {
+          hiddenCamVideoRef.current.srcObject = stream;
+          hiddenCamVideoRef.current.play().catch(() => { });
+        }
+        attachStreamToVideos(stream);
+        setTimeout(() => attachStreamToVideos(stream), 90);
 
-        setTimeout(() => attachStreamToVideos(stream), 80);
-
+        const effectiveRole = isTrainer ? 'trainer' : (user?.role || 'student');
         if (socketRef.current) {
           socketRef.current.emit('media_state', {
             roomId,
             isMicOn,
             isCameraOn: true,
             senderId: myInstituteId,
-            senderRole: user?.role || 'student',
+            senderRole: effectiveRole,
             senderName: myDisplayName,
           });
         }
@@ -1914,9 +2178,14 @@ export default function LiveClassRoom({ user, session, onLeave }) {
 
         if (videoIntervalRef.current) clearInterval(videoIntervalRef.current);
         videoIntervalRef.current = setInterval(() => {
-          const vid =
-            localVideoRef.current || pipVideoRef.current || expandedVideoRef.current || hiddenCamVideoRef.current;
-          if (vid && vid.readyState >= 2 && socketRef.current) {
+          const candidates = [
+            hiddenCamVideoRef.current,
+            pipVideoRef.current,
+            localVideoRef.current,
+            expandedVideoRef.current,
+          ];
+          const vid = candidates.find((v) => v && v.readyState >= 2 && v.videoWidth > 0);
+          if (vid && socketRef.current) {
             const vw = vid.videoWidth || 480;
             const vh = vid.videoHeight || 360;
             const scale = 480 / Math.max(vw, vh);
@@ -1927,22 +2196,22 @@ export default function LiveClassRoom({ user, session, onLeave }) {
               offCanvas.height = th;
             }
             offCtx.drawImage(vid, 0, 0, tw, th);
-            const jpegData = offCanvas.toDataURL('image/jpeg', 0.68);
+            const jpegData = offCanvas.toDataURL('image/jpeg', 0.66);
             socketRef.current.emit('video_frame', {
               roomId,
               frame: jpegData,
               senderId: myInstituteId,
-              senderRole: user?.role || 'student',
+              senderRole: effectiveRole,
               senderName: myDisplayName,
             });
           }
-        }, 240);
+        }, 220);
       } catch (err) {
-        setMediaStatusMsg('Allow Camera permission in Android Settings to stream video.');
+        setMediaStatusMsg('Allow Camera permission (HTTPS / localhost / App Settings) to stream video.');
         setTimeout(() => setMediaStatusMsg(''), 4000);
       }
     },
-    [cameraFacing, attachStreamToVideos, roomId, isMicOn, user, myInstituteId, myDisplayName]
+    [cameraFacing, attachStreamToVideos, roomId, isMicOn, isTrainer, user, myInstituteId, myDisplayName]
   );
 
   const handleToggleCamera = () => {
@@ -1969,6 +2238,19 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       cancelAnimationFrame(micAnimFrameRef.current);
       micAnimFrameRef.current = null;
     }
+    if (micProcessorRef.current) {
+      try {
+        micProcessorRef.current.onaudioprocess = null;
+        micProcessorRef.current.disconnect();
+      } catch (e) {}
+      micProcessorRef.current = null;
+    }
+    if (micGainRef.current) {
+      try {
+        micGainRef.current.disconnect();
+      } catch (e) {}
+      micGainRef.current = null;
+    }
     if (mediaRecorderRef.current) {
       try {
         if (mediaRecorderRef.current.state !== 'inactive') {
@@ -1988,6 +2270,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       micStreamRef.current = null;
     }
     setIsMicOn(false);
+    isMicOnRef.current = false;
     setMicVolume(0);
     if (socketRef.current) {
       socketRef.current.emit('media_state', {
@@ -1995,7 +2278,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         isMicOn: false,
         isCameraOn,
         senderId: myInstituteId,
-        senderRole: user?.role || (isTrainer ? 'trainer' : 'student'),
+        senderRole: isTrainer ? 'trainer' : (user?.role || 'student'),
         senderName: myDisplayName,
       });
     }
@@ -2004,6 +2287,11 @@ export default function LiveClassRoom({ user, session, onLeave }) {
   const handleToggleMic = async () => {
     if (isMicOn) {
       stopMicStream();
+      return;
+    }
+    if (!isTrainer && isForceMutedByTrainer) {
+      setMediaStatusMsg('You are muted by the Trainer. Wait for Trainer to unmute you.');
+      setTimeout(() => setMediaStatusMsg(''), 3000);
       return;
     }
 
@@ -2022,6 +2310,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
 
       micStreamRef.current = stream;
       setIsMicOn(true);
+      isMicOnRef.current = true;
 
       if (socketRef.current) {
         socketRef.current.emit('media_state', {
@@ -2029,15 +2318,23 @@ export default function LiveClassRoom({ user, session, onLeave }) {
           isMicOn: true,
           isCameraOn,
           senderId: myInstituteId,
-          senderRole: user?.role || (isTrainer ? 'trainer' : 'student'),
+          senderRole: isTrainer ? 'trainer' : (user?.role || 'student'),
           senderName: myDisplayName,
         });
       }
 
-      // Live Voice Volume Equalizer Meter via Web Audio API
+      // Ultra-low-latency Web Audio PCM streaming (~100ms packets, zero MediaRecorder lag) + live equalizer
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (AudioCtx) {
-        const audioCtx = new AudioCtx();
+        let audioCtx;
+        try {
+          audioCtx = new AudioCtx({ sampleRate: 16000 });
+        } catch (e) {
+          audioCtx = new AudioCtx();
+        }
+        if (audioCtx.state === 'suspended') {
+          audioCtx.resume().catch(() => {});
+        }
         audioContextRef.current = audioCtx;
         const source = audioCtx.createMediaStreamSource(stream);
         const analyser = audioCtx.createAnalyser();
@@ -2055,65 +2352,51 @@ export default function LiveClassRoom({ user, session, onLeave }) {
           micAnimFrameRef.current = requestAnimationFrame(updateMeter);
         };
         updateMeter();
-      }
 
-      // Stream live audio chunks over Socket.IO to all participants with zero gap
-      if (typeof window.MediaRecorder !== 'undefined') {
-        const getSupportedAudioMime = () => {
-          const candidates = [
-            'audio/webm;codecs=opus',
-            'audio/webm',
-            'audio/ogg;codecs=opus',
-            'audio/mp4',
-          ];
-          for (const c of candidates) {
-            if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(c)) return c;
-          }
-          return '';
-        };
-        const preferredMime = getSupportedAudioMime();
-        const recOptions = preferredMime ? { mimeType: preferredMime } : {};
+        const processor = audioCtx.createScriptProcessor(2048, 1, 1);
+        const silentGain = audioCtx.createGain();
+        silentGain.gain.value = 0;
+        micProcessorRef.current = processor;
+        micGainRef.current = silentGain;
 
-        const startSegmentRecorder = () => {
-          if (!micStreamRef.current) return;
-          try {
-            const recorder = new MediaRecorder(micStreamRef.current, recOptions);
-            mediaRecorderRef.current = recorder;
-            const chunks = [];
-            recorder.ondataavailable = (ev) => {
-              if (ev.data && ev.data.size > 0) chunks.push(ev.data);
-            };
-            recorder.onstop = () => {
-              // Immediately start next recorder segment for seamless continuity
-              if (micStreamRef.current) {
-                startSegmentRecorder();
-              }
-              if (chunks.length > 0 && socketRef.current) {
-                const blob = new Blob(chunks, { type: recorder.mimeType || preferredMime || 'audio/webm' });
-                const reader = new FileReader();
-                reader.onloadend = () => {
-                  if (reader.result && socketRef.current) {
-                    socketRef.current.emit('audio_chunk', {
-                      roomId,
-                      audio: reader.result,
-                      senderId: user?.instituteId || (isTrainer ? 'RW-TRN-104' : 'RW-STU-2026'),
-                    });
-                  }
-                };
-                reader.readAsDataURL(blob);
-              }
-            };
-            recorder.start();
-            setTimeout(() => {
-              if (recorder.state === 'recording') {
-                recorder.stop();
-              }
-            }, 900);
-          } catch (e) {
-            // fallback if mimeType unsupported
+        let lastSpeechAt = 0;
+        const rawRate = audioCtx.sampleRate || 16000;
+        const stride = rawRate >= 44000 ? (rawRate >= 47000 ? 3 : 2) : 1;
+        const targetRate = Math.round(rawRate / stride);
+
+        processor.onaudioprocess = (ev) => {
+          if (!micStreamRef.current || !socketRef.current) return;
+          const input = ev.inputBuffer.getChannelData(0);
+          let maxAmp = 0;
+          for (let i = 0; i < input.length; i += 4) {
+            const abs = Math.abs(input[i]);
+            if (abs > maxAmp) maxAmp = abs;
           }
+          const now = Date.now();
+          if (maxAmp >= 0.007) {
+            lastSpeechAt = now;
+          } else if (now - lastSpeechAt > 380) {
+            return;
+          }
+
+          const outLen = Math.floor(input.length / stride);
+          const int16 = new Int16Array(outLen);
+          for (let i = 0; i < outLen; i += 1) {
+            const s = Math.max(-1, Math.min(1, input[i * stride]));
+            int16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+          }
+
+          socketRef.current.emit('pcm_audio', {
+            roomId,
+            pcm: int16.buffer,
+            sr: targetRate,
+            senderId: myInstituteId,
+          });
         };
-        startSegmentRecorder();
+
+        source.connect(processor);
+        processor.connect(silentGain);
+        silentGain.connect(audioCtx.destination);
       }
     } catch (err) {
       setMediaStatusMsg('Allow Microphone permission in Android Settings to speak.');
@@ -2123,29 +2406,129 @@ export default function LiveClassRoom({ user, session, onLeave }) {
 
   // =========================================================================
   // 3. CROSS-APP SYSTEM SCREEN SHARE (Android MediaProjection + DisplayMedia + File Share)
+  // Synced bi-directionally for BOTH Trainer & Students!
   // =========================================================================
+  const pushScreenFrameToBackend = useCallback(
+    (frameData, active = true) => {
+      const effectiveRole = isTrainer ? 'trainer' : (user?.role || 'student');
+      if (socketRef.current) {
+        if (active && frameData) {
+          socketRef.current.emit('screen_frame', {
+            roomId,
+            frame: frameData,
+            presenterId: myInstituteId,
+            presenterName: myDisplayName,
+            presenterRole: effectiveRole,
+          });
+        } else {
+          socketRef.current.emit('screen_share_state', {
+            roomId,
+            active: false,
+            presenterId: myInstituteId,
+            presenterName: myDisplayName,
+            presenterRole: effectiveRole,
+          });
+        }
+      }
+      if (apiHost) {
+        fetch(`${apiHost}/api/sessions/${roomId}/screen-frame`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(
+            active && frameData
+              ? {
+                  active: true,
+                  frame: frameData,
+                  presenterId: myInstituteId,
+                  presenterName: myDisplayName,
+                  presenterRole: effectiveRole,
+                }
+              : { active: false }
+          ),
+        }).catch(() => {});
+      }
+    },
+    [apiHost, roomId, isTrainer, user, myInstituteId, myDisplayName]
+  );
+
+  const stopLocalScreenShare = useCallback(() => {
+    if (window.AndroidNative?.stopSystemScreenShare) {
+      window.AndroidNative.stopSystemScreenShare();
+    }
+    if (screenVideoIntervalRef.current) {
+      clearInterval(screenVideoIntervalRef.current);
+      screenVideoIntervalRef.current = null;
+    }
+    if (displayStreamRef.current) {
+      displayStreamRef.current.getTracks().forEach((t) => t.stop());
+      displayStreamRef.current = null;
+    }
+    if (hiddenScreenVideoRef.current) {
+      hiddenScreenVideoRef.current.srcObject = null;
+    }
+    setIsLocalScreenSharing(false);
+    isLocalScreenSharingRef.current = false;
+    setIsSystemScreenSharing(false);
+    setSharedScreenFrame(null);
+    setScreenPresenterName('');
+    setUploadedFileName('');
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    pushScreenFrameToBackend(null, false);
+    setMainMode('video');
+    mainModeRef.current = 'video';
+    if (socketRef.current) {
+      socketRef.current.emit('switch_mode', { roomId, mode: 'video' });
+    }
+    if (apiHost) {
+      fetch(`${apiHost}/api/sessions/${roomId}/mode`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'video' }),
+      }).catch(() => {});
+    }
+  }, [apiHost, roomId, pushScreenFrameToBackend]);
+
   useEffect(() => {
     // Receive real-time frames from Android Native MediaProjection (even when user switches to other apps/files!)
+    const effectiveRole = isTrainer ? 'trainer' : (user?.role || 'student');
     window.onNativeScreenFrame = (base64Jpeg) => {
-      setSharedScreenFrame(base64Jpeg);
+      setIsLocalScreenSharing(true);
+      isLocalScreenSharingRef.current = true;
       setIsSystemScreenSharing(true);
+      setScreenPresenterName(myDisplayName);
+      setSharedScreenFrame(base64Jpeg);
+      setMainMode('screen');
       if (socketRef.current) {
         socketRef.current.emit('screen_frame', {
           roomId,
           frame: base64Jpeg,
+          presenterId: myInstituteId,
+          presenterName: myDisplayName,
+          presenterRole: effectiveRole,
         });
       }
     };
 
     window.onNativeScreenShareState = (active) => {
+      setIsLocalScreenSharing(!!active);
+      isLocalScreenSharingRef.current = !!active;
       setIsSystemScreenSharing(!!active);
-      if (!active) {
+      if (active) {
+        setScreenPresenterName(myDisplayName);
+        setMainMode('screen');
+      } else {
         setSharedScreenFrame(null);
+        setScreenPresenterName('');
+        pushScreenFrameToBackend(null, false);
+        setMainMode('video');
       }
       if (socketRef.current) {
         socketRef.current.emit('screen_share_state', {
           roomId,
           active: !!active,
+          presenterId: myInstituteId,
+          presenterName: myDisplayName,
+          presenterRole: effectiveRole,
         });
       }
     };
@@ -2154,10 +2537,9 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       delete window.onNativeScreenFrame;
       delete window.onNativeScreenShareState;
     };
-  }, [roomId]);
+  }, [roomId, isTrainer, user, myInstituteId, myDisplayName, pushScreenFrameToBackend]);
 
-  // Poll /api/sessions/:roomId/screen-frame every 900ms so Students ALWAYS receive frames
-  // uploaded directly by the Trainer's native Android Background Foreground Service!
+  // Poll /api/sessions/:roomId/screen-frame every 850ms so BOTH Trainer & Students receive frames reliably!
   useEffect(() => {
     let failCount = 0;
     const timer = setInterval(async () => {
@@ -2172,12 +2554,14 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         if (data && data.active && data.frame) {
           setSharedScreenFrame(data.frame);
           setIsSystemScreenSharing(true);
-          if (!isTrainer) {
+          if (data.presenterName) setScreenPresenterName(data.presenterName);
+          if (mainModeRef.current !== 'whiteboard') {
             setMainMode('screen');
           }
-        } else if (data && data.active === false && isSystemScreenSharing && !isTrainer) {
+        } else if (data && data.active === false && isSystemScreenSharing && !isLocalScreenSharingRef.current) {
           setIsSystemScreenSharing(false);
           setSharedScreenFrame(null);
+          setScreenPresenterName('');
           setMainMode((m) => (m === 'screen' ? 'video' : m));
         }
       } catch (e) {
@@ -2191,86 +2575,113 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       } finally {
         clearTimeout(abortTimer);
       }
-    }, 900);
+    }, 850);
     return () => clearInterval(timer);
-  }, [apiHost, roomId, isSystemScreenSharing, isTrainer]);
+  }, [apiHost, roomId, isSystemScreenSharing]);
 
   const handleToggleSystemScreenShare = async () => {
-    if (isSystemScreenSharing) {
-      // Stop native Android or browser screen share
-      if (window.AndroidNative?.stopSystemScreenShare) {
-        window.AndroidNative.stopSystemScreenShare();
-      }
-      if (screenVideoIntervalRef.current) {
-        clearInterval(screenVideoIntervalRef.current);
-        screenVideoIntervalRef.current = null;
-      }
-      if (displayStreamRef.current) {
-        displayStreamRef.current.getTracks().forEach((t) => t.stop());
-        displayStreamRef.current = null;
-      }
-      setIsSystemScreenSharing(false);
-      setSharedScreenFrame(null);
-      setUploadedFileName('');
-      if (fileInputRef.current) fileInputRef.current.value = '';
-      if (socketRef.current) {
-        socketRef.current.emit('screen_share_state', { roomId, active: false });
-      }
-      handleSwitchMode('video');
+    if (isLocalScreenSharing || (isSystemScreenSharing && isTrainer)) {
+      stopLocalScreenShare();
       return;
     }
+
+    const effectiveRole = isTrainer ? 'trainer' : (user?.role || 'student');
 
     // 1. Inside Android APK: Use Native Android Foreground Service MediaProjection
-    // Automatically minimizes app to background so Trainer can open ANY app or file on their phone!
-    if (window.AndroidNative?.startSystemScreenShareWithConfig) {
-      handleSwitchMode('screen');
-      window.AndroidNative.startSystemScreenShareWithConfig(apiHost, roomId, true);
-      setMediaStatusMsg(
-        'Tap "Start Now" — App will minimize to background & stream whatever you open on your phone!'
+    if (window.AndroidNative?.startSystemScreenShareWithUser) {
+      setIsLocalScreenSharing(true);
+      isLocalScreenSharingRef.current = true;
+      setIsSystemScreenSharing(true);
+      setScreenPresenterName(myDisplayName);
+      setMainMode('screen');
+      mainModeRef.current = 'screen';
+      if (socketRef.current) {
+        socketRef.current.emit('switch_mode', { roomId, mode: 'screen' });
+      }
+      window.AndroidNative.startSystemScreenShareWithUser(
+        apiHost,
+        roomId,
+        true,
+        myInstituteId,
+        myDisplayName,
+        effectiveRole
       );
-      setTimeout(() => setMediaStatusMsg(''), 5500);
+      setMediaStatusMsg('Tap "Start now" — Your live phone screen will stream to everyone in class!');
+      setTimeout(() => setMediaStatusMsg(''), 4500);
       return;
     }
-    if (window.AndroidNative?.startSystemScreenShare) {
-      handleSwitchMode('screen');
-      window.AndroidNative.startSystemScreenShare();
+    if (window.AndroidNative?.startSystemScreenShareWithConfig) {
+      setIsLocalScreenSharing(true);
+      isLocalScreenSharingRef.current = true;
+      setIsSystemScreenSharing(true);
+      setScreenPresenterName(myDisplayName);
+      setMainMode('screen');
+      mainModeRef.current = 'screen';
+      window.AndroidNative.startSystemScreenShareWithConfig(apiHost, roomId, true);
+      setMediaStatusMsg('Tap "Start now" — Your live phone screen will stream to everyone in class!');
+      setTimeout(() => setMediaStatusMsg(''), 4500);
       return;
     }
 
-    // 2. Desktop / Web Browser: Use navigator.mediaDevices.getDisplayMedia
+    // 2. Desktop / Web Browser: Use navigator.mediaDevices.getDisplayMedia with mounted DOM <video>
     if (navigator.mediaDevices?.getDisplayMedia) {
       try {
-        const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+        const stream = await navigator.mediaDevices.getDisplayMedia({
+          video: { cursor: 'always' },
+          audio: false,
+        });
         displayStreamRef.current = stream;
-        handleSwitchMode('screen');
+        setIsLocalScreenSharing(true);
+        isLocalScreenSharingRef.current = true;
         setIsSystemScreenSharing(true);
+        setScreenPresenterName(myDisplayName);
+        setMainMode('screen');
+        mainModeRef.current = 'screen';
+        if (socketRef.current) {
+          socketRef.current.emit('switch_mode', { roomId, mode: 'screen' });
+          socketRef.current.emit('screen_share_state', {
+            roomId,
+            active: true,
+            presenterId: myInstituteId,
+            presenterName: myDisplayName,
+            presenterRole: effectiveRole,
+          });
+        }
 
-        const vid = document.createElement('video');
+        const vid = hiddenScreenVideoRef.current || document.createElement('video');
         vid.srcObject = stream;
         vid.muted = true;
-        vid.play();
+        vid.playsInline = true;
+        await vid.play().catch(() => {});
 
         const offCanvas = document.createElement('canvas');
-        offCanvas.width = 480;
-        offCanvas.height = 640;
         const offCtx = offCanvas.getContext('2d');
 
+        if (screenVideoIntervalRef.current) clearInterval(screenVideoIntervalRef.current);
         screenVideoIntervalRef.current = setInterval(() => {
-          if (vid.readyState >= 2) {
-            offCtx.drawImage(vid, 0, 0, offCanvas.width, offCanvas.height);
-            const frame = offCanvas.toDataURL('image/jpeg', 0.6);
-            setSharedScreenFrame(frame);
-            if (socketRef.current) {
-              socketRef.current.emit('screen_frame', { roomId, frame });
+          if (vid.readyState >= 2 && vid.videoWidth > 0) {
+            const vw = vid.videoWidth || 1280;
+            const vh = vid.videoHeight || 720;
+            const scale = Math.min(1, 860 / Math.max(vw, vh));
+            const tw = Math.max(320, Math.round(vw * scale));
+            const th = Math.max(240, Math.round(vh * scale));
+            if (offCanvas.width !== tw || offCanvas.height !== th) {
+              offCanvas.width = tw;
+              offCanvas.height = th;
             }
+            offCtx.drawImage(vid, 0, 0, tw, th);
+            const frame = offCanvas.toDataURL('image/jpeg', 0.65);
+            setSharedScreenFrame(frame);
+            pushScreenFrameToBackend(frame, true);
           }
-        }, 280);
+        }, 320);
 
-        stream.getVideoTracks()[0].onended = () => {
-          clearInterval(screenVideoIntervalRef.current);
-          setIsSystemScreenSharing(false);
-          setSharedScreenFrame(null);
-        };
+        const videoTrack = stream.getVideoTracks()[0];
+        if (videoTrack) {
+          videoTrack.onended = () => {
+            stopLocalScreenShare();
+          };
+        }
       } catch (e) {
         setMediaStatusMsg('Screen share cancelled.');
         setTimeout(() => setMediaStatusMsg(''), 3000);
@@ -2278,30 +2689,39 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       return;
     }
 
-    // 3. Fallback on mobile browser: open File / Image / Document picker
+    // 3. Fallback on plain HTTP / mobile browser: open Image / Slide / Screenshot file picker
     if (fileInputRef.current) {
       fileInputRef.current.click();
+    } else {
+      setMediaStatusMsg('Open on localhost or Android App for full system screen share.');
+      setTimeout(() => setMediaStatusMsg(''), 3500);
     }
   };
 
-  // Share any Image / Slide / Screenshot file from phone storage
+  // Share any Image / Slide / Screenshot file from phone or computer storage
   const handleShareFileSelect = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
-        handleSwitchMode('screen');
-        setUploadedFileName(file.name);
-        setSharedScreenFrame(reader.result);
+        const frameData = reader.result;
+        setIsLocalScreenSharing(true);
+        isLocalScreenSharingRef.current = true;
         setIsSystemScreenSharing(true);
-        if (socketRef.current) {
-          socketRef.current.emit('screen_frame', {
-            roomId,
-            frame: reader.result,
-          });
-        }
-        setMediaStatusMsg(`Presenting file: ${file.name}`);
+        setScreenPresenterName(myDisplayName);
+        setUploadedFileName(file.name);
+        setSharedScreenFrame(frameData);
+        setMainMode('screen');
+        mainModeRef.current = 'screen';
+        pushScreenFrameToBackend(frameData, true);
+        if (screenVideoIntervalRef.current) clearInterval(screenVideoIntervalRef.current);
+        screenVideoIntervalRef.current = setInterval(() => {
+          if (isLocalScreenSharingRef.current) {
+            pushScreenFrameToBackend(frameData, true);
+          }
+        }, 1500);
+        setMediaStatusMsg(`Presenting: ${file.name}`);
         setTimeout(() => setMediaStatusMsg(''), 3500);
       }
     };
@@ -2310,16 +2730,8 @@ export default function LiveClassRoom({ user, session, onLeave }) {
 
   // Close / Remove uploaded file and return to stage standby
   const handleClearSharedFile = () => {
-    setSharedScreenFrame(null);
-    setIsSystemScreenSharing(false);
-    setUploadedFileName('');
-    if (fileInputRef.current) {
-      fileInputRef.current.value = '';
-    }
-    if (socketRef.current) {
-      socketRef.current.emit('screen_share_state', { roomId, active: false });
-    }
-    setMediaStatusMsg('Document closed. Returned to stage.');
+    stopLocalScreenShare();
+    setMediaStatusMsg('Stopped presenting.');
     setTimeout(() => setMediaStatusMsg(''), 2500);
   };
 
@@ -2403,132 +2815,279 @@ export default function LiveClassRoom({ user, session, onLeave }) {
     });
   };
 
-  // End Class Session (Trainer only)
-  const handleEndClass = () => {
-    if (window.confirm('Are you sure you want to end this live class for all students?')) {
+  const handleTrainerMuteStudent = useCallback(
+    async (student) => {
+      const studentId = student?.instituteId || student?.id;
+      if (!studentId) return;
+      const sUpper = String(studentId).trim().toUpperCase();
+      setMutedStudentIds((prev) => (prev.includes(sUpper) ? prev : [...prev, sUpper]));
       if (socketRef.current) {
-        socketRef.current.emit('end_class', { roomId });
+        socketRef.current.emit('trainer_mute_student', { roomId, studentId });
+      }
+      setParticipantsList((prev) =>
+        prev.map((p) => (String(p.instituteId || '').trim().toUpperCase() === sUpper ? { ...p, isMicOn: false } : p))
+      );
+      setAdmissionToast(`Muted ${student.name || 'Student'}`);
+      setTimeout(() => setAdmissionToast(''), 2500);
+      try {
+        await fetch(`${apiHost}/api/sessions/${roomId}/mute-student`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ studentId }),
+        });
+      } catch (e) {}
+    },
+    [apiHost, roomId]
+  );
+
+  const handleTrainerUnmuteStudent = useCallback(
+    async (student) => {
+      const studentId = student?.instituteId || student?.id;
+      if (!studentId) return;
+      const sUpper = String(studentId).trim().toUpperCase();
+      setMutedStudentIds((prev) => prev.filter((id) => id !== sUpper));
+      if (socketRef.current) {
+        socketRef.current.emit('trainer_unmute_student', { roomId, studentId });
+      }
+      setAdmissionToast(`Unmuted ${student.name || 'Student'} — they can speak now`);
+      setTimeout(() => setAdmissionToast(''), 2500);
+      try {
+        await fetch(`${apiHost}/api/sessions/${roomId}/unmute-student`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ studentId }),
+        });
+      } catch (e) {}
+    },
+    [apiHost, roomId]
+  );
+
+  const handleTrainerRemoveStudent = useCallback(
+    async (student) => {
+      const studentId = student?.instituteId || student?.id;
+      if (!studentId) return;
+      if (socketRef.current) {
+        socketRef.current.emit('trainer_remove_student', { roomId, studentId });
+      }
+      setParticipantsList((prev) => prev.filter((p) => p.instituteId !== studentId));
+      setRemoteCameras((prev) => {
+        const next = { ...prev };
+        delete next[studentId];
+        return next;
+      });
+      setAdmissionToast(`Removed ${student.name || 'Student'} from class`);
+      setTimeout(() => setAdmissionToast(''), 2800);
+      try {
+        await fetch(`${apiHost}/api/sessions/${roomId}/remove-student`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ studentId }),
+        });
+      } catch (e) {}
+    },
+    [apiHost, roomId]
+  );
+
+  // End Class Session (Trainer only — pauses live stream while keeping scheduled class in timetable)
+  const handleEndClass = async () => {
+    if (
+      window.confirm(
+        'Pause / End this live stream for now? (Your scheduled class will remain saved in the timetable so you can re-enter anytime.)'
+      )
+    ) {
+      const targetId = session?.sessionId || roomId;
+      try {
+        await fetch(`${apiHost}/api/sessions/${targetId}/toggle-live`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ startLive: false }),
+        });
+      } catch (e) {}
+      if (socketRef.current) {
+        socketRef.current.emit('end_class', { roomId: targetId });
       }
       onLeave();
     }
   };
 
+  const mountedHiddenCameraEl = (
+    <>
+      <video
+        ref={hiddenCamVideoRef}
+        autoPlay
+        playsInline
+        muted
+        style={{
+          position: 'fixed',
+          width: 2,
+          height: 2,
+          opacity: 0.01,
+          pointerEvents: 'none',
+          bottom: 0,
+          right: 0,
+          zIndex: -1,
+        }}
+      />
+      <video
+        ref={hiddenScreenVideoRef}
+        autoPlay
+        playsInline
+        muted
+        style={{
+          position: 'fixed',
+          width: 2,
+          height: 2,
+          opacity: 0.01,
+          pointerEvents: 'none',
+          bottom: 0,
+          left: 0,
+          zIndex: -1,
+        }}
+      />
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleShareFileSelect}
+        className="hidden"
+      />
+    </>
+  );
+
   if (isTrainer) {
     return (
-      <TrainerMeetStudio
-        user={{ ...user, name: myDisplayName, avatarUrl: myAvatarUrl }}
-        roomId={roomId}
-        classTitle={session?.title || 'AI Prompt Engineering & Meta Ads Scaling'}
-        batchName={batchName}
-        myAvatar={myAvatarUrl}
-        apiHost={apiHost}
-        participantCount={participantCount}
-        participantsList={participantsList}
-        pendingJoinRequests={pendingJoinRequests}
-        admissionToast={admissionToast}
-        setAdmissionToast={setAdmissionToast}
-        mediaStatusMsg={mediaStatusMsg}
-        setMediaStatusMsg={setMediaStatusMsg}
-        raisedHands={raisedHands}
-        isMicOn={isMicOn}
-        isCameraOn={isCameraOn}
-        isSystemScreenSharing={isSystemScreenSharing}
-        sharedScreenFrame={sharedScreenFrame}
-        uploadedFileName={uploadedFileName}
-        activeStudentCameras={activeStudentCameras}
-        localVideoRef={localVideoRef}
-        pipVideoRef={pipVideoRef}
-        bindPipVideoRef={bindPipVideoRef}
-        cameraFacing={cameraFacing}
-        fileInputRef={fileInputRef}
-        canvasRef={canvasRef}
-        wbTool={wbTool}
-        setWbTool={setWbTool}
-        penColor={penColor}
-        setPenColor={setPenColor}
-        penSize={penSize}
-        setPenSize={setPenSize}
-        eraserSize={eraserSize}
-        setEraserSize={setEraserSize}
-        showGrid={showGrid}
-        setShowGrid={setShowGrid}
-        trainerQuestionsByStudent={trainerQuestionsByStudent}
-        selectedStudentId={selectedStudentId}
-        setSelectedStudentId={setSelectedStudentId}
-        trainerReplyInput={trainerReplyInput}
-        setTrainerReplyInput={setTrainerReplyInput}
-        onSendTrainerReply={handleSendTrainerReply}
-        onToggleMic={handleToggleMic}
-        onToggleCamera={handleToggleCamera}
-        onFlipCamera={handleFlipCamera}
-        onToggleScreenShare={handleToggleSystemScreenShare}
-        onClearSharedFile={handleClearSharedFile}
-        onRespondJoin={handleTrainerRespondJoin}
-        onSwitchMode={handleSwitchMode}
-        onEndClass={handleEndClass}
-        onBack={handleLeaveClass}
-        onStartDraw={handleStartDraw}
-        onDrawMove={handleDrawMove}
-        onEndDraw={handleEndDraw}
-        onUndoWhiteboard={handleUndoWhiteboard}
-        onRedoWhiteboard={handleRedoWhiteboard}
-        onClearWhiteboard={handleClearWhiteboard}
-        onClearSingleHandRaise={handleClearSingleHandRaise}
-        canUndo={canUndo}
-        canRedo={canRedo}
-        mainMode={mainMode}
-        activeReactions={activeReactions}
-        onSendReaction={handleSendReaction}
-        incomingQuestionToast={incomingQuestionToast}
-        onDismissQuestionToast={() => setIncomingQuestionToast(null)}
-        unreadQaCount={unreadQaCount}
-        onClearUnreadQa={() => setUnreadQaCount(0)}
-        initialOpenQa={Boolean(session?.openQaTab)}
-      />
+      <>
+        {mountedHiddenCameraEl}
+        <TrainerMeetStudio
+          user={{ ...user, name: myDisplayName, avatarUrl: myAvatarUrl }}
+          roomId={roomId}
+          classTitle={session?.title || 'Live Class Session'}
+          batchName={batchName}
+          myAvatar={myAvatarUrl}
+          apiHost={apiHost}
+          participantCount={participantCount}
+          participantsList={participantsList}
+          pendingJoinRequests={pendingJoinRequests}
+          admissionToast={admissionToast}
+          setAdmissionToast={setAdmissionToast}
+          mediaStatusMsg={mediaStatusMsg}
+          setMediaStatusMsg={setMediaStatusMsg}
+          raisedHands={raisedHands}
+          isMicOn={isMicOn}
+          isCameraOn={isCameraOn}
+          isSystemScreenSharing={isSystemScreenSharing}
+          isLocalScreenSharing={isLocalScreenSharing}
+          screenPresenterName={screenPresenterName}
+          sharedScreenFrame={sharedScreenFrame}
+          uploadedFileName={uploadedFileName}
+          activeStudentCameras={activeStudentCameras}
+          localVideoRef={localVideoRef}
+          pipVideoRef={pipVideoRef}
+          bindPipVideoRef={bindPipVideoRef}
+          cameraFacing={cameraFacing}
+          fileInputRef={fileInputRef}
+          onShareFileClick={() => fileInputRef.current?.click()}
+          canvasRef={canvasRef}
+          wbTool={wbTool}
+          setWbTool={setWbTool}
+          penColor={penColor}
+          setPenColor={setPenColor}
+          penSize={penSize}
+          setPenSize={setPenSize}
+          eraserSize={eraserSize}
+          setEraserSize={setEraserSize}
+          showGrid={showGrid}
+          setShowGrid={handleSetShowGrid}
+          whiteboardSlide={whiteboardSlide}
+          onUploadSlide={handleUploadWhiteboardSlide}
+          trainerQuestionsByStudent={trainerQuestionsByStudent}
+          selectedStudentId={selectedStudentId}
+          setSelectedStudentId={setSelectedStudentId}
+          trainerReplyInput={trainerReplyInput}
+          setTrainerReplyInput={setTrainerReplyInput}
+          onSendTrainerReply={handleSendTrainerReply}
+          onToggleMic={handleToggleMic}
+          onToggleCamera={handleToggleCamera}
+          onFlipCamera={handleFlipCamera}
+          onToggleScreenShare={handleToggleSystemScreenShare}
+          onClearSharedFile={handleClearSharedFile}
+          onRespondJoin={handleTrainerRespondJoin}
+          onMuteStudent={handleTrainerMuteStudent}
+          onUnmuteStudent={handleTrainerUnmuteStudent}
+          onRemoveStudent={handleTrainerRemoveStudent}
+          mutedStudentIds={mutedStudentIds}
+          onSwitchMode={handleSwitchMode}
+          onEndClass={handleEndClass}
+          onBack={handleLeaveClass}
+          onStartDraw={handleStartDraw}
+          onDrawMove={handleDrawMove}
+          onEndDraw={handleEndDraw}
+          onUndoWhiteboard={handleUndoWhiteboard}
+          onRedoWhiteboard={handleRedoWhiteboard}
+          onClearWhiteboard={handleClearWhiteboard}
+          onClearSingleHandRaise={handleClearSingleHandRaise}
+          canUndo={canUndo}
+          canRedo={canRedo}
+          mainMode={mainMode}
+          activeReactions={activeReactions}
+          onSendReaction={handleSendReaction}
+          incomingQuestionToast={incomingQuestionToast}
+          onDismissQuestionToast={() => setIncomingQuestionToast(null)}
+          unreadQaCount={unreadQaCount}
+          onClearUnreadQa={() => setUnreadQaCount(0)}
+          initialOpenQa={Boolean(session?.openQaTab)}
+        />
+      </>
     );
   }
 
   return (
-    <StudentMeetView
-      user={{ ...user, name: myDisplayName, avatarUrl: myAvatarUrl }}
-      roomId={roomId}
-      classTitle={session?.title || 'AI Prompt Engineering & Meta Ads Scaling'}
-      batchName={batchName}
-      trainerName={resolvedTrainerName}
-      trainerAvatar={resolvedTrainerAvatar}
-      myAvatar={myAvatarUrl}
-      participantCount={participantCount}
-      participantsList={participantsList}
-      isMicOn={isMicOn}
-      isCameraOn={isCameraOn}
-      isHandRaised={isHandRaised}
-      mainMode={mainMode}
-      setMainMode={setMainMode}
-      sharedScreenFrame={sharedScreenFrame}
-      remoteVideoFrame={remoteVideoFrame}
-      remoteTrainerCameraOn={remoteTrainerCameraOn}
-      remoteTrainerMicOn={remoteTrainerMicOn}
-      activeStudentCameras={activeStudentCameras}
-      pipVideoRef={pipVideoRef}
-      bindPipVideoRef={bindPipVideoRef}
-      cameraFacing={cameraFacing}
-      canvasRef={canvasRef}
-      onRedrawHistory={() => redrawAllHistory(actionsHistoryRef.current)}
-      messages={messages}
-      questionInput={questionInput}
-      setQuestionInput={setQuestionInput}
-      onSendQuestion={handleSendQuestion}
-      onToggleMic={handleToggleMic}
-      onToggleCamera={handleToggleCamera}
-      onToggleHandRaise={handleToggleHandRaise}
-      onLeave={handleLeaveClass}
-      mediaStatusMsg={mediaStatusMsg}
-      setMediaStatusMsg={setMediaStatusMsg}
-      activeReactions={activeReactions}
-      onSendReaction={handleSendReaction}
-      incomingReplyToast={incomingReplyToast}
-      onDismissReplyToast={() => setIncomingReplyToast(null)}
-    />
+    <>
+      {mountedHiddenCameraEl}
+      <StudentMeetView
+        user={{ ...user, name: myDisplayName, avatarUrl: myAvatarUrl }}
+        roomId={roomId}
+        classTitle={session?.title || 'Live Class Session'}
+        batchName={batchName}
+        trainerName={resolvedTrainerName}
+        trainerAvatar={resolvedTrainerAvatar}
+        myAvatar={myAvatarUrl}
+        participantCount={participantCount}
+        participantsList={participantsList}
+        isMicOn={isMicOn}
+        isCameraOn={isCameraOn}
+        isHandRaised={isHandRaised}
+        mainMode={mainMode}
+        setMainMode={setMainMode}
+        screenPresenterName={screenPresenterName}
+        sharedScreenFrame={sharedScreenFrame}
+        remoteVideoFrame={remoteVideoFrame}
+        remoteTrainerCameraOn={remoteTrainerCameraOn}
+        remoteTrainerMicOn={remoteTrainerMicOn}
+        activeStudentCameras={activeStudentCameras}
+        pipVideoRef={pipVideoRef}
+        bindPipVideoRef={bindPipVideoRef}
+        cameraFacing={cameraFacing}
+        canvasRef={canvasRef}
+        onRedrawHistory={() => redrawAllHistory(actionsHistoryRef.current)}
+        showGrid={showGrid}
+        whiteboardSlide={whiteboardSlide}
+        messages={messages}
+        questionInput={questionInput}
+        setQuestionInput={setQuestionInput}
+        onSendQuestion={handleSendQuestion}
+        onToggleMic={handleToggleMic}
+        onToggleCamera={handleToggleCamera}
+        onToggleHandRaise={handleToggleHandRaise}
+        onLeave={handleLeaveClass}
+        mediaStatusMsg={mediaStatusMsg}
+        setMediaStatusMsg={setMediaStatusMsg}
+        activeReactions={activeReactions}
+        onSendReaction={handleSendReaction}
+        incomingReplyToast={incomingReplyToast}
+        onDismissReplyToast={() => setIncomingReplyToast(null)}
+      />
+    </>
   );
 
   return (

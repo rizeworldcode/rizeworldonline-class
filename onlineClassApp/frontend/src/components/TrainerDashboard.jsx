@@ -35,159 +35,14 @@ import {
   FiMessageSquare,
 } from './icons.jsx';
 
-const FACULTY_TRAINERS = [
-  {
-    trainerId: 'RW-TRN-104',
-    name: 'Prof. Neha Sharma',
-    displayName: 'Prof. Neha',
-    role: 'Senior Faculty • AI & Growth Marketing',
-    shortRole: 'AI & Meta Ads',
-    avatar: '/assets/trainer_avatar.jpg',
-    todayCount: 2,
-    nextTime: '12:00 PM (Live) & 05:00 PM',
-    tagColor: 'text-[#2F80ED] bg-blue-50',
-    dotColor: 'bg-[#2F80ED]',
-  },
-  {
-    trainerId: 'RW-TRN-105',
-    name: 'Rajesh Verma',
-    displayName: 'Rajesh Verma',
-    role: 'Lead Faculty • Performance & Search Ads',
-    shortRole: 'Google PPC Ads',
-    avatar: '/assets/featured_course_girl.jpg',
-    todayCount: 1,
-    nextTime: 'Today • 02:30 PM',
-    tagColor: 'text-emerald-600 bg-emerald-50',
-    dotColor: 'bg-emerald-500',
-  },
-  {
-    trainerId: 'RW-TRN-108',
-    name: 'Vikram Mehta',
-    displayName: 'Vikram Mehta',
-    role: 'Senior Faculty • SEO & Organic Growth',
-    shortRole: 'SEO & Analytics',
-    avatar: '/assets/avatar_boy.png',
-    todayCount: 0,
-    nextTime: 'Tomorrow • 11:00 AM',
-    tagColor: 'text-amber-600 bg-amber-50',
-    dotColor: 'bg-amber-500',
-  },
-];
+// Dynamic Institute Faculty fetched from backend /api/trainers (zero dummy faculty)
+const FACULTY_TRAINERS = [];
 
-const INITIAL_LIVE_SESSION = {
-  sessionId: 'SES-LIVE-101',
-  title: 'AI Prompt Engineering & Meta Ads Scaling',
-  trainerName: 'Prof. Neha Sharma',
-  trainerId: 'RW-TRN-104',
-  trainerAvatar: '/assets/trainer_avatar.jpg',
-  batch: 'AI & Digital Marketing • Batch 2026-A1',
-  domain: 'Marketing',
-  status: 'live',
-  dayCategory: 'today',
-  timeSlot: 'Today • 12:00 PM – 01:30 PM',
-  startedAgo: 'Streaming now',
-  joinedCount: 28,
-  roomCode: 'RW-AI-101',
-  avatar: '/assets/clear_mentor_banner.jpg',
-};
+const INITIAL_LIVE_SESSION = null;
 
-const INITIAL_UPCOMING_SESSIONS = [
-  {
-    sessionId: 'SES-UP-101',
-    title: 'Meta Performance Max Ads',
-    trainerName: 'Prof. Neha Sharma',
-    trainerId: 'RW-TRN-104',
-    trainerAvatar: '/assets/trainer_avatar.jpg',
-    batch: 'AI & Digital Marketing • Batch 2026-A1',
-    domain: 'Marketing',
-    dayCategory: 'today',
-    timeSlot: 'Today • 05:00 PM – 06:30 PM',
-    countdownBadge: 'Today • 05:00 PM',
-    roomCode: 'RW-META-101',
-    avatar: '/assets/featured_course_girl.jpg',
-  },
-  {
-    sessionId: 'SES-UP-102',
-    title: 'Google Search Ads & Keyword Bidding',
-    trainerName: 'Rajesh Verma',
-    trainerId: 'RW-TRN-105',
-    trainerAvatar: '/assets/featured_course_girl.jpg',
-    batch: 'AI & Digital Marketing • Batch 2026-A1',
-    domain: 'Marketing',
-    dayCategory: 'today',
-    timeSlot: 'Today • 02:30 PM – 04:00 PM',
-    countdownBadge: 'Starts in 2h',
-    roomCode: 'RW-ADS-102',
-    avatar: '/assets/featured_course_girl.jpg',
-  },
-  {
-    sessionId: 'SES-UP-103',
-    title: 'ChatGPT Automation for Social Media',
-    trainerName: 'Vikram Mehta',
-    trainerId: 'RW-TRN-108',
-    trainerAvatar: '/assets/avatar_boy.png',
-    batch: 'AI & Performance Marketing',
-    domain: 'Investing',
-    dayCategory: 'tomorrow',
-    timeSlot: 'Tomorrow • 11:00 AM – 12:30 PM',
-    countdownBadge: 'Tomorrow • 11:00 AM',
-    roomCode: 'RW-GPT-103',
-    avatar: '/assets/student_girl_hero.png',
-  },
-  {
-    sessionId: 'SES-UP-104',
-    title: 'SEO Audit & AI Content Ranking',
-    trainerName: 'Vikram Mehta',
-    trainerId: 'RW-TRN-108',
-    trainerAvatar: '/assets/avatar_boy.png',
-    batch: 'AI & Digital Marketing • Batch 2026-B2',
-    domain: 'Finance',
-    dayCategory: 'tomorrow',
-    timeSlot: 'Tomorrow • 04:00 PM – 05:30 PM',
-    countdownBadge: 'Tomorrow • 04:00 PM',
-    roomCode: 'RW-SEO-104',
-    avatar: '/assets/avatar_boy.png',
-  },
-];
+const INITIAL_UPCOMING_SESSIONS = [];
 
-const INITIAL_NOTES = [
-  {
-    noteId: 'NOTE-101',
-    title: 'AI Prompt Engineering Master Guide & Cheat Sheet',
-    description:
-      'Complete framework for ChatGPT, Claude & Midjourney ad copywriting prompts with 25 real institute templates.',
-    subject: 'Generative AI & Prompting',
-    trainerName: 'Prof. Neha Sharma',
-    fileName: 'RizeWorld_AI_Prompt_Engineering_Notes.txt',
-    fileSize: '18 KB',
-    uploadedDate: 'Today • 11:30 AM',
-    downloadsCount: 24,
-  },
-  {
-    noteId: 'NOTE-102',
-    title: 'Meta & Google Ads ROAS Scaling Playbook (2026)',
-    description:
-      'Step-by-step bidding strategy, keyword match types, negative keyword lists, and CPA optimization rules.',
-    subject: 'Performance Marketing',
-    trainerName: 'Prof. Neha Sharma',
-    fileName: 'RizeWorld_Meta_Google_Ads_Playbook.txt',
-    fileSize: '22 KB',
-    uploadedDate: 'Yesterday',
-    downloadsCount: 31,
-  },
-  {
-    noteId: 'NOTE-103',
-    title: 'Technical SEO Audit & AI Content Ranking Checklist',
-    description:
-      'On-page SEO checklist, Core Web Vitals optimization, schema markup, and AI search engine ranking factors.',
-    subject: 'SEO & Content Marketing',
-    trainerName: 'Vikram Mehta',
-    fileName: 'RizeWorld_SEO_Audit_Checklist.txt',
-    fileSize: '15 KB',
-    uploadedDate: '2 days ago',
-    downloadsCount: 19,
-  },
-];
+const INITIAL_NOTES = [];
 
 const TRAINER_AVATAR_OPTIONS = [
   { id: 'tr-1', url: '/assets/trainer_avatar.jpg', label: 'Prof. Neha Sharma' },
@@ -258,28 +113,24 @@ const buildFormattedTimeSlot = (day, startTime, endTime) => {
 
 export default function TrainerDashboard({ user, onLogout, onStartLive }) {
   const [liveSession, setLiveSession] = useState(INITIAL_LIVE_SESSION);
-  const [upcomingSessions, setUpcomingSessions] = useState(() => {
-    try {
-      const saved = localStorage.getItem('rizeworld_trainer_upcoming_sessions');
-      if (saved) return JSON.parse(saved);
-    } catch (e) { }
-    return INITIAL_UPCOMING_SESSIONS;
-  });
+  const [upcomingSessions, setUpcomingSessions] = useState(INITIAL_UPCOMING_SESSIONS);
   const [activeNav, setActiveNav] = useState('studio'); // 'studio' | 'notes' | 'schedule' | 'profile'
   const [toastMsg, setToastMsg] = useState('');
   const [raisedHands, setRaisedHands] = useState({});
-  const [isBroadcasting, setIsBroadcasting] = useState(true);
+  const [isBroadcasting, setIsBroadcasting] = useState(false);
   const [selectedFilterTab, setSelectedFilterTab] = useState('All');
-  const [selectedFacultyFilter, setSelectedFacultyFilter] = useState('all'); // 'all' | 'RW-TRN-104' | 'RW-TRN-105' | 'RW-TRN-108'
+  const [facultyTrainers, setFacultyTrainers] = useState(FACULTY_TRAINERS);
+  const [selectedFacultyFilter, setSelectedFacultyFilter] = useState('all');
   const [isScheduleModalOpen, setIsScheduleModalOpen] = useState(false);
   const [scheduleForm, setScheduleForm] = useState({
     title: '',
-    trainerId: 'RW-TRN-104',
-    trainerName: 'Prof. Neha Sharma',
+    trainerId: user?.instituteId || '',
+    trainerName: user?.name || '',
     trainerAvatar: '/assets/trainer_avatar.jpg',
     day: 'Today',
     startTime: '17:00',
     endTime: '18:30',
+    durationDays: 30,
     domain: 'Marketing',
   });
   const [rescheduleModalSession, setRescheduleModalSession] = useState(null);
@@ -287,18 +138,14 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
     day: 'Today',
     startTime: '10:00',
     endTime: '11:30',
+    durationDays: 30,
   });
 
-  const getTrainerIdForSession = (ses) => {
-    if (ses.trainerId) return ses.trainerId;
-    if (ses.trainerName?.includes('Rajesh')) return 'RW-TRN-105';
-    if (ses.trainerName?.includes('Vikram')) return 'RW-TRN-108';
-    return 'RW-TRN-104';
-  };
+  const getTrainerIdForSession = (ses) => ses.trainerId || '';
 
   const filteredUpcomingSessions = upcomingSessions.filter((ses) => {
     if (selectedFilterTab === 'Today' && ses.dayCategory !== 'today') return false;
-    if (selectedFilterTab === 'Tomorrow' && ses.dayCategory !== 'tomorrow') return false;
+    if (selectedFilterTab === 'Tomorrow' && ses.dayCategory !== 'tomorrow' && !ses.repeatsTomorrow) return false;
     return true;
   });
 
@@ -310,32 +157,49 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
     return getTrainerIdForSession(ses) === selectedFacultyFilter;
   });
 
-  // Trainer Profile State (Persisted in localStorage)
+  // Trainer Profile State (Keyed per Trainer ID & synced from backend Auth DB)
   const [trainerProfile, setTrainerProfile] = useState(() => {
+    const profileKey = `rizeworld_trainer_profile_${user?.instituteId || 'default'}`;
+    let saved = null;
     try {
-      const saved = localStorage.getItem('rizeworld_trainer_profile');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed.avatarUrl?.startsWith('data:image')) {
-          parsed.avatarUrl = '/assets/trainer_avatar.jpg';
+      const raw = localStorage.getItem(profileKey);
+      if (raw) {
+        saved = JSON.parse(raw);
+        if (saved.avatarUrl?.startsWith('data:image')) {
+          saved.avatarUrl = '/assets/trainer_avatar.jpg';
         }
-        return parsed;
       }
     } catch (e) { }
     return {
-      name: user?.name || 'Prof. Neha Sharma',
-      avatarUrl: '/assets/trainer_avatar.jpg',
-      designation: 'Senior Faculty • AI & Growth Marketing',
-      instituteId: user?.instituteId || 'RW-TRN-104',
-      rating: '4.9 ★',
-      hoursTaught: '120+',
-      satisfaction: 96,
-      studentsCount: '1,450+',
-      rank: '#1',
-      phone: '+91 98765 01234',
-      email: 'neha.sharma@faculty.rizeworld.in',
+      name: user?.name || saved?.name || 'Prof. Neha Sharma',
+      avatarUrl: saved?.avatarUrl || '/assets/trainer_avatar.jpg',
+      designation: user?.specialization || user?.courseName || saved?.designation || 'Senior Faculty • AI & Growth Marketing',
+      instituteId: user?.instituteId || saved?.instituteId || 'RW-TRN-104',
+      batch: user?.batch || saved?.batch || 'AI & Digital Marketing',
+      rating: saved?.rating || '4.9 ★',
+      hoursTaught: saved?.hoursTaught || '120+',
+      satisfaction: saved?.satisfaction || 96,
+      studentsCount: saved?.studentsCount || '1,450+',
+      rank: saved?.rank || '#1',
+      phone: user?.phone || saved?.phone || '+91 98765 01234',
+      email: user?.email || saved?.email || 'neha.sharma@faculty.rizeworld.in',
+      address: user?.address || saved?.address || '',
     };
   });
+
+  useEffect(() => {
+    if (!user?.instituteId) return;
+    setTrainerProfile((prev) => ({
+      ...prev,
+      name: user.name || prev.name,
+      instituteId: user.instituteId,
+      designation: user.specialization || user.courseName || prev.designation,
+      batch: user.batch || prev.batch,
+      phone: user.phone || prev.phone,
+      email: user.email || prev.email,
+      address: user.address || prev.address,
+    }));
+  }, [user]);
 
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editForm, setEditForm] = useState({
@@ -366,7 +230,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
     };
     setTrainerProfile(updated);
     try {
-      localStorage.setItem('rizeworld_trainer_profile', JSON.stringify(updated));
+      localStorage.setItem(`rizeworld_trainer_profile_${updated.instituteId || 'default'}`, JSON.stringify(updated));
     } catch (err) { }
     setIsEditModalOpen(false);
     showToast('Trainer profile updated successfully!');
@@ -375,7 +239,10 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
   const openRescheduleModal = (ses) => {
     const parsed = parseSessionDayAndTimes(ses);
     setRescheduleModalSession(ses);
-    setRescheduleForm(parsed);
+    setRescheduleForm({
+      ...parsed,
+      durationDays: Number(ses?.durationDays) || 30,
+    });
   };
 
   const handleSaveRescheduledTime = async (e) => {
@@ -387,32 +254,50 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
       rescheduleForm.endTime
     );
     const targetId = rescheduleModalSession.sessionId;
+    const resolvedDays = Math.max(1, Math.min(365, Number(rescheduleForm.durationDays) || 30));
 
-    if (liveSession && liveSession.sessionId === targetId) {
-      setLiveSession((prev) => (prev ? { ...prev, timeSlot, dayCategory } : prev));
-    } else {
-      const updatedList = upcomingSessions.map((s) =>
-        s.sessionId === targetId ? { ...s, timeSlot, countdownBadge, dayCategory } : s
-      );
-      setUpcomingSessions(updatedList);
-      try {
-        localStorage.setItem('rizeworld_trainer_upcoming_sessions', JSON.stringify(updatedList));
-      } catch (err) {}
-    }
-
+    let updatedFromServer = null;
     try {
-      await fetch(`${apiBase}/api/sessions/${targetId}/reschedule`, {
+      const res = await fetch(`${apiBase}/api/sessions/${targetId}/reschedule`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ timeSlot, dayCategory, countdownBadge }),
+        body: JSON.stringify({
+          timeSlot,
+          dayCategory,
+          countdownBadge,
+          dailyStartTime: rescheduleForm.startTime,
+          dailyEndTime: rescheduleForm.endTime,
+          durationDays: resolvedDays,
+        }),
       });
-    } catch (err) {}
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        showToast(data.message || 'Failed to update class time');
+        return;
+      }
+      updatedFromServer = data.session || null;
+    } catch (err) {
+      showToast('Backend unreachable. Could not update class time.');
+      return;
+    }
+
+    if (liveSession && liveSession.sessionId === targetId) {
+      setLiveSession((prev) => (prev ? { ...prev, ...(updatedFromServer || { timeSlot, dayCategory, durationDays: resolvedDays }) } : prev));
+    } else {
+      setUpcomingSessions((prev) =>
+        prev.map((s) =>
+          s.sessionId === targetId
+            ? { ...s, ...(updatedFromServer || { timeSlot, countdownBadge, dayCategory, durationDays: resolvedDays }) }
+            : s
+        )
+      );
+    }
 
     setRescheduleModalSession(null);
-    showToast(`Class time updated to ${timeSlot}`);
+    showToast(`Class time updated (${resolvedDays} ${resolvedDays === 1 ? 'day' : 'days'} daily)`);
   };
 
-  const handlePublishSchedule = (e) => {
+  const handlePublishSchedule = async (e) => {
     e?.preventDefault();
     if (!scheduleForm.title.trim()) {
       showToast('Please enter session topic title!');
@@ -424,48 +309,144 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
       scheduleForm.startTime,
       scheduleForm.endTime
     );
+    const resolvedDays = Math.max(1, Math.min(365, Number(scheduleForm.durationDays) || 30));
 
     const newSession = {
       sessionId: `SES-SCH-${Date.now()}`,
       title: scheduleForm.title.trim(),
-      trainerId: scheduleForm.trainerId || 'RW-TRN-104',
-      trainerName: scheduleForm.trainerName || 'Prof. Neha Sharma',
+      trainerId: scheduleForm.trainerId || user?.instituteId || 'TR-101',
+      trainerName: scheduleForm.trainerName || user?.name || 'Faculty Mentor',
       trainerAvatar: scheduleForm.trainerAvatar || '/assets/trainer_avatar.jpg',
       batch: 'AI & Digital Marketing • Batch 2026-A1',
       domain: scheduleForm.domain || 'Marketing',
       dayCategory,
       timeSlot,
       countdownBadge,
+      durationDays: resolvedDays,
+      dailyStartTime: scheduleForm.startTime,
+      dailyEndTime: scheduleForm.endTime,
+      isRecurring: resolvedDays > 1,
       roomCode: `RW-LIVE-${Math.floor(100 + Math.random() * 900)}`,
       avatar: scheduleForm.trainerAvatar || '/assets/featured_course_girl.jpg',
     };
 
-    const updated = [newSession, ...upcomingSessions];
-    setUpcomingSessions(updated);
+    let savedSession = null;
     try {
-      localStorage.setItem('rizeworld_trainer_upcoming_sessions', JSON.stringify(updated));
-    } catch (err) { }
-    try {
-      fetch(`${apiBase}/api/sessions/create`, {
+      const res = await fetch(`${apiBase}/api/sessions/create`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newSession),
       });
-    } catch (e) { }
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        showToast(data.message || 'Could not publish schedule to backend');
+        return;
+      }
+      savedSession = data.session || newSession;
+    } catch (err) {
+      showToast('Backend unreachable. Please check server connection.');
+      return;
+    }
+
+    setUpcomingSessions((prev) => [
+      savedSession,
+      ...prev.filter((s) => s.sessionId !== savedSession.sessionId),
+    ]);
 
     setIsScheduleModalOpen(false);
+    const defaultTrn = facultyTrainers[0] || {
+      trainerId: user?.instituteId || '',
+      name: user?.name || 'Faculty Mentor',
+      avatar: '/assets/trainer_avatar.jpg',
+    };
     setScheduleForm({
       title: '',
-      trainerId: 'RW-TRN-104',
-      trainerName: 'Prof. Neha Sharma',
-      trainerAvatar: '/assets/trainer_avatar.jpg',
+      trainerId: defaultTrn.trainerId,
+      trainerName: defaultTrn.name,
+      trainerAvatar: defaultTrn.avatar,
       day: 'Today',
       startTime: '17:00',
       endTime: '18:30',
+      durationDays: 30,
       domain: 'Marketing',
     });
     setActiveNav('schedule');
-    showToast(`Class scheduled for ${timeSlot}`);
+    showToast(`Daily class scheduled for ${resolvedDays} ${resolvedDays === 1 ? 'day' : 'days'}!`);
+  };
+
+  const handleEndLiveSession = async (sessionId) => {
+    const targetId = sessionId || liveSession?.sessionId;
+    if (!targetId) return;
+    let returnedSession = null;
+    try {
+      const res = await fetch(`${apiBase}/api/sessions/${targetId}/toggle-live`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ startLive: false }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success && data.session) {
+        returnedSession = data.session;
+      }
+    } catch (err) {}
+    setLiveSession(null);
+    setIsBroadcasting(false);
+    if (returnedSession && returnedSession.status === 'upcoming') {
+      setUpcomingSessions((prev) => [
+        returnedSession,
+        ...prev.filter((s) => s.sessionId !== returnedSession.sessionId),
+      ]);
+    }
+    showToast('Live broadcast paused — scheduled class remains active for re-entry.');
+  };
+
+  const handleStartClassSession = async (ses) => {
+    const targetSession = ses || {
+      sessionId: 'SES-LIVE-101',
+      title: 'Live Studio Session',
+      trainerId: trainerProfile.instituteId || 'RW-TRN-104',
+      trainerName: trainerProfile.name || 'Prof. Neha Sharma',
+      trainerAvatar: trainerProfile.avatarUrl || '/assets/trainer_avatar.jpg',
+      batch: 'AI & Digital Marketing',
+      dayCategory: 'today',
+      timeSlot: 'Today • Live Now',
+    };
+
+    try {
+      const res = await fetch(`${apiBase}/api/sessions/${targetSession.sessionId}/toggle-live`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...targetSession, startLive: true }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success && data.session) {
+        setLiveSession(data.session);
+        setUpcomingSessions((prev) =>
+          prev.filter((item) => item.sessionId !== data.session.sessionId)
+        );
+        if (onStartLive) onStartLive(data.session);
+        return;
+      }
+    } catch (err) {}
+
+    if (onStartLive) onStartLive(targetSession);
+  };
+
+  const handleDeleteSession = async (sessionId) => {
+    try {
+      const res = await fetch(`${apiBase}/api/sessions/${sessionId}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        showToast('Failed to delete class from server');
+        return;
+      }
+      setLiveSession((prev) => (prev?.sessionId === sessionId ? null : prev));
+      setUpcomingSessions((prev) => prev.filter((s) => s.sessionId !== sessionId));
+      showToast('Scheduled class removed.');
+    } catch (err) {
+      showToast('Backend unreachable. Could not delete class.');
+    }
   };
 
   const handleCustomImageUpload = (e) => {
@@ -480,12 +461,12 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
   };
 
   // Notes state
-  const [notesList, setNotesList] = useState(INITIAL_NOTES);
+  const [notesList, setNotesList] = useState([]);
   const [noteTitle, setNoteTitle] = useState('');
-  const [noteSubject, setNoteSubject] = useState('AI & Digital Marketing');
-  const [noteDescription, setNoteDescription] = useState('');
+  const [noteSubject, setNoteSubject] = useState('Study Material');
   const [selectedFile, setSelectedFile] = useState(null);
   const [uploadingNote, setUploadingNote] = useState(false);
+  const noteFileInputRef = useRef(null);
 
   const [apiBase, setApiBase] = useState(getInitialApiBase());
   const [pendingJoinRequests, setPendingJoinRequests] = useState([]);
@@ -512,6 +493,21 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
     resolveWorkingApiBase().then((host) => setApiBase(host));
   }, []);
 
+  const liveSessionRef = useRef(liveSession);
+  useEffect(() => {
+    liveSessionRef.current = liveSession;
+    if (liveSession?.sessionId && socketRef.current?.connected) {
+      socketRef.current.emit('join_class', {
+        roomId: liveSession.sessionId,
+        user: {
+          instituteId: user?.instituteId || 'TR-101',
+          name: user?.name || 'Faculty Mentor',
+          role: 'trainer',
+        },
+      });
+    }
+  }, [liveSession, user]);
+
   // Real-time Socket.IO and REST Polling for Incoming Student Join Requests
   useEffect(() => {
     if (!apiBase) return;
@@ -523,13 +519,17 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
     socketRef.current = socket;
 
     socket.on('connect', () => {
-      socket.emit('join_class', {
-        roomId: 'SES-LIVE-101',
-        user: {
-          instituteId: user?.instituteId || 'RW-TRN-104',
-          name: user?.name || 'Prof. Neha Sharma',
-          role: 'trainer',
-        },
+      const rooms = new Set(['SES-LIVE-101']);
+      if (liveSessionRef.current?.sessionId) rooms.add(liveSessionRef.current.sessionId);
+      rooms.forEach((rid) => {
+        socket.emit('join_class', {
+          roomId: rid,
+          user: {
+            instituteId: user?.instituteId || 'TR-101',
+            name: user?.name || 'Faculty Mentor',
+            role: 'trainer',
+          },
+        });
       });
     });
 
@@ -570,10 +570,17 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
       }
     });
 
+    socket.on('sessions_updated', ({ liveSession: nextLive, upcomingSessions: nextUpcoming }) => {
+      setLiveSession(nextLive || null);
+      setIsBroadcasting(Boolean(nextLive));
+      setUpcomingSessions(Array.isArray(nextUpcoming) ? nextUpcoming : []);
+    });
+
     // Also poll every 2.5 seconds for guaranteed delivery across networks
     const fetchRequests = async () => {
+      const activeRoomId = liveSessionRef.current?.sessionId || 'SES-LIVE-101';
       try {
-        const res = await fetch(`${apiBase}/api/sessions/SES-LIVE-101/join-requests`);
+        const res = await fetch(`${apiBase}/api/sessions/${activeRoomId}/join-requests`);
         if (res.ok) {
           const data = await res.json();
           if (data.success && Array.isArray(data.pendingRequests)) {
@@ -582,7 +589,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
         }
       } catch (err) {}
       try {
-        const resH = await fetch(`${apiBase}/api/sessions/SES-LIVE-101/hand-raises`);
+        const resH = await fetch(`${apiBase}/api/sessions/${activeRoomId}/hand-raises`);
         if (resH.ok) {
           const dataH = await resH.json();
           if (dataH.success && Array.isArray(dataH.raisedHands)) {
@@ -609,10 +616,10 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
   }, [apiBase, user]);
 
   const handleAdmitStudent = async (studentReq, approved = true) => {
-    const studentId = studentReq.instituteId || studentReq;
+    const studentId = studentReq.instituteId || studentReq.studentId || studentReq;
     const studentName = studentReq.name || studentId;
-    const reqRoomId = studentReq.roomId || studentReq.sessionId || 'SES-LIVE-101';
-    setPendingJoinRequests((prev) => prev.filter((r) => (r.instituteId || r) !== studentId));
+    const reqRoomId = studentReq.roomId || studentReq.sessionId || liveSession?.sessionId || 'SES-LIVE-101';
+    setPendingJoinRequests((prev) => prev.filter((r) => (r.instituteId || r.studentId || r) !== studentId));
     showToast(approved ? `Admitted ${studentName} into Live Class!` : `Declined request.`);
 
     if (socketRef.current) {
@@ -638,17 +645,59 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
         const res = await fetch(`${apiBase}/api/sessions`);
         const data = await res.json();
         if (res.ok && data.success) {
-          if (data.liveSession) {
-            setLiveSession(data.liveSession);
-          }
-          if (data.upcomingSessions && Array.isArray(data.upcomingSessions) && data.upcomingSessions.length > 0) {
-            setUpcomingSessions(data.upcomingSessions);
+          setLiveSession(data.liveSession || null);
+          setIsBroadcasting(Boolean(data.liveSession));
+          setUpcomingSessions(
+            Array.isArray(data.upcomingSessions) ? data.upcomingSessions : []
+          );
+        }
+      } catch (err) { }
+    }
+    async function fetchTrainers() {
+      try {
+        const resT = await fetch(`${apiBase}/api/trainers`);
+        const dataT = await resT.json();
+        if (resT.ok && dataT.success && Array.isArray(dataT.trainers)) {
+          const avatars = ['/assets/trainer_avatar.jpg', '/assets/avatar_boy.png', '/assets/featured_course_girl.jpg'];
+          const mapped = dataT.trainers.map((t, idx) => ({
+            trainerId: t.instituteId,
+            name: t.name,
+            displayName: t.name,
+            role: t.specialization || t.courseName || 'Faculty Mentor',
+            shortRole: t.courseName || t.specialization || 'Faculty',
+            avatar: avatars[idx % avatars.length],
+            phone: t.phone || '',
+            email: t.email || '',
+          }));
+          setFacultyTrainers(mapped);
+          if (mapped.length > 0) {
+            setScheduleForm((prev) => {
+              const exists = mapped.some((m) => m.trainerId === prev.trainerId);
+              if (exists) return prev;
+              return {
+                ...prev,
+                trainerId: mapped[0].trainerId,
+                trainerName: mapped[0].name,
+                trainerAvatar: mapped[0].avatar,
+              };
+            });
           }
         }
       } catch (err) { }
     }
+    async function fetchNotes() {
+      try {
+        const resN = await fetch(`${apiBase}/api/notes`);
+        const dataN = await resN.json();
+        if (resN.ok && dataN.success && Array.isArray(dataN.notes)) {
+          setNotesList(dataN.notes);
+        }
+      } catch (err) { }
+    }
     fetchSessions();
-  }, [apiBase]);
+    fetchTrainers();
+    fetchNotes();
+  }, [apiBase, activeNav]);
 
   const showToast = (msg) => {
     setToastMsg(msg);
@@ -673,8 +722,8 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
       if (onStartLive) {
         onStartLive(liveSession || {
           sessionId: 'SES-LIVE-101',
-          title: 'AI Prompt Engineering & Meta Ads Scaling',
-          batch: 'AI & Digital Marketing • Batch 2026-A1',
+          title: 'Live Studio Session',
+          batch: 'AI & Digital Marketing',
         });
       }
     } else {
@@ -682,36 +731,71 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
     }
   };
 
+  const handleNoteFileSelect = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const sizeKb = Math.max(1, Math.round(file.size / 1024));
+    const sizeLabel = sizeKb >= 1024 ? `${(sizeKb / 1024).toFixed(1)} MB` : `${sizeKb} KB`;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const prevAutoName = selectedFile?.name || '';
+      setSelectedFile({
+        name: file.name,
+        type: file.type || 'application/octet-stream',
+        sizeLabel,
+        dataUrl: typeof reader.result === 'string' ? reader.result : '',
+      });
+      setNoteTitle((curr) => (!curr.trim() || curr.trim() === prevAutoName ? file.name : curr));
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleUploadNote = async (e) => {
     if (e && e.preventDefault) e.preventDefault();
-    if (!noteTitle.trim()) {
-      showToast('Please enter a note title.');
+    const resolvedTitle = noteTitle.trim() || selectedFile?.name || '';
+    if (!resolvedTitle) {
+      showToast('Please select a file or enter a note title.');
       return;
     }
 
     setUploadingNote(true);
-    const newNote = {
-      noteId: `NOTE-${Date.now().toString().slice(-4)}`,
-      title: noteTitle.trim(),
-      subject: noteSubject,
-      description: noteDescription.trim() || 'Uploaded by Faculty.',
-      trainerName: user?.name || 'Prof. Neha Sharma',
-      fileName: selectedFile?.name || `${noteTitle.trim()}_Notes.txt`,
-      fileSize: selectedFile?.size || '16 KB',
-      uploadedDate: 'Just now',
-      downloadsCount: 0,
-    };
-
-    setNotesList((prev) => [newNote, ...prev]);
-    setUploadingNote(false);
-    setNoteTitle('');
-    setNoteDescription('');
-    setSelectedFile(null);
-    showToast('Notes published for students!');
+    try {
+      const res = await fetch(`${apiBase}/api/notes/upload`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: resolvedTitle,
+          subject: noteSubject,
+          trainerName: trainerProfile.name || user?.name || 'Faculty Mentor',
+          trainerId: trainerProfile.instituteId || user?.instituteId || 'TR-101',
+          fileName: selectedFile?.name || `${resolvedTitle.replace(/\s+/g, '_')}.txt`,
+          fileType: selectedFile?.type || 'text/plain',
+          fileSize: selectedFile?.sizeLabel || '18 KB',
+          fileData: selectedFile?.dataUrl || '',
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success && data.note) {
+        setNotesList((prev) => [data.note, ...prev.filter((n) => n.noteId !== data.note.noteId)]);
+        setNoteTitle('');
+        setSelectedFile(null);
+        if (noteFileInputRef.current) noteFileInputRef.current.value = '';
+        showToast('Notes published to all students!');
+      } else {
+        showToast(data.message || 'Failed to upload note.');
+      }
+    } catch (err) {
+      showToast('Backend unreachable. Could not upload note.');
+    } finally {
+      setUploadingNote(false);
+    }
   };
 
-  const handleDeleteNote = (noteId) => {
+  const handleDeleteNote = async (noteId) => {
     setNotesList((prev) => prev.filter((n) => n.noteId !== noteId));
+    try {
+      await fetch(`${apiBase}/api/notes/${noteId}`, { method: 'DELETE' });
+    } catch (err) {}
     showToast('Note deleted.');
   };
 
@@ -799,8 +883,8 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
               onStartLive({
                 ...(liveSession || {
                   sessionId: 'SES-LIVE-101',
-                  title: 'AI Prompt Engineering & Meta Ads Scaling',
-                  batch: 'AI & Digital Marketing • Batch 2026-A1',
+                  title: 'Live Studio Session',
+                  batch: 'AI & Digital Marketing',
                 }),
                 openQaTab: true,
                 selectedStudentId: questionBanner.studentId,
@@ -1053,22 +1137,28 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
               </div>
 
               <div className="space-y-2.5 text-xs">
-                <div className="flex items-center justify-between py-1.5 border-b border-slate-50">
-                  <span className="font-semibold text-slate-400">Department</span>
-                  <span className="font-bold text-slate-800">AI & Digital Marketing</span>
+                <div className="flex items-center justify-between gap-2 py-1.5 border-b border-slate-50">
+                  <span className="font-semibold text-slate-400 shrink-0">Department / Course</span>
+                  <span className="font-bold text-slate-800 text-right">{trainerProfile.designation}</span>
                 </div>
-                <div className="flex items-center justify-between py-1.5 border-b border-slate-50">
-                  <span className="font-semibold text-slate-400">Assigned Batches</span>
-                  <span className="font-bold text-slate-800">Batch 2026-A1 • Live</span>
+                <div className="flex items-center justify-between gap-2 py-1.5 border-b border-slate-50">
+                  <span className="font-semibold text-slate-400 shrink-0">Assigned Batches</span>
+                  <span className="font-bold text-slate-800 text-right">{trainerProfile.batch || 'AI & Digital Marketing'}</span>
                 </div>
-                <div className="flex items-center justify-between py-1.5 border-b border-slate-50">
-                  <span className="font-semibold text-slate-400">Phone / WhatsApp</span>
-                  <span className="font-bold text-slate-800">{trainerProfile.phone}</span>
+                <div className="flex items-center justify-between gap-2 py-1.5 border-b border-slate-50">
+                  <span className="font-semibold text-slate-400 shrink-0">Phone / WhatsApp</span>
+                  <span className="font-bold text-slate-800 text-right">{trainerProfile.phone}</span>
                 </div>
-                <div className="flex items-center justify-between py-1.5">
-                  <span className="font-semibold text-slate-400">Faculty Email</span>
-                  <span className="font-bold text-slate-800">{trainerProfile.email}</span>
+                <div className="flex items-center justify-between gap-2 py-1.5 border-b border-slate-50">
+                  <span className="font-semibold text-slate-400 shrink-0">Faculty Email</span>
+                  <span className="font-bold text-slate-800 text-right truncate max-w-[200px]">{trainerProfile.email}</span>
                 </div>
+                {trainerProfile.address && (
+                  <div className="flex items-center justify-between gap-2 py-1.5">
+                    <span className="font-semibold text-slate-400 shrink-0">Address</span>
+                    <span className="font-bold text-slate-800 text-right">{trainerProfile.address}</span>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1103,55 +1193,83 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
               </span>
             </div>
 
-            {/* Upload Box */}
+            {/* Upload Box (File Picker + Default Filename Title, No Summary) */}
             <form onSubmit={handleUploadNote} className="bg-white rounded-[28px] p-5 border border-slate-100 shadow-sm space-y-3">
+              <input
+                ref={noteFileInputRef}
+                type="file"
+                accept=".pdf,.doc,.docx,.ppt,.pptx,.txt,.png,.jpg,.jpeg,application/pdf,image/*,*/*"
+                onChange={handleNoteFileSelect}
+                className="hidden"
+              />
+
+              <button
+                type="button"
+                onClick={() => noteFileInputRef.current?.click()}
+                className="w-full py-4 px-4 rounded-2xl border-2 border-dashed border-blue-200 bg-blue-50/50 hover:bg-blue-50 text-center transition-all cursor-pointer flex flex-col items-center justify-center gap-1.5"
+              >
+                <FiUploadCloud size={22} className="text-[#005FE6]" />
+                <span className="text-xs font-extrabold text-slate-900">
+                  {selectedFile ? selectedFile.name : 'Choose PDF / File from Device'}
+                </span>
+                <span className="text-[11px] font-medium text-slate-500">
+                  {selectedFile
+                    ? `${selectedFile.sizeLabel} • Tap to change file`
+                    : 'Tap to open My Files (PDF, Docs, Slides, Images)'}
+                </span>
+              </button>
+
               <input
                 type="text"
                 value={noteTitle}
                 onChange={(e) => setNoteTitle(e.target.value)}
-                placeholder="Note Title (e.g. Master Guide to Ads Scaling)"
+                placeholder={selectedFile?.name || 'Note Title (auto-filled from file name)'}
                 className="w-full px-4 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/10"
               />
-              <textarea
-                value={noteDescription}
-                onChange={(e) => setNoteDescription(e.target.value)}
-                placeholder="Brief summary or description for students..."
-                rows={2}
-                className="w-full px-4 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/10 resize-none"
-              />
+
               <button
                 type="submit"
                 disabled={uploadingNote}
-                className="w-full py-3 rounded-2xl bg-slate-900 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm active:scale-95 transition-transform"
+                className="w-full py-3 rounded-2xl bg-slate-900 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm active:scale-95 transition-transform cursor-pointer"
               >
                 <FiUploadCloud size={16} />
-                <span>Publish Notes to Students</span>
+                <span>{uploadingNote ? 'Publishing...' : 'Publish Notes to Students'}</span>
               </button>
             </form>
 
             <div className="space-y-3">
-              {notesList.map((note) => (
-                <div
-                  key={note.noteId}
-                  className="bg-white rounded-[26px] p-4 border border-slate-100 shadow-sm flex items-center justify-between"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
-                      <FiFileText size={18} />
-                    </div>
-                    <div>
-                      <h4 className="text-sm font-bold text-slate-900">{note.title}</h4>
-                      <p className="text-[11px] text-slate-400">{note.fileSize} • {note.uploadedDate}</p>
-                    </div>
-                  </div>
-                  <button
-                    onClick={() => handleDeleteNote(note.noteId)}
-                    className="w-9 h-9 rounded-full bg-red-50 text-red-500 flex items-center justify-center hover:bg-red-100"
-                  >
-                    <FiTrash2 size={15} />
-                  </button>
+              {notesList.length === 0 ? (
+                <div className="bg-white rounded-[26px] p-6 border border-slate-100 shadow-sm text-center">
+                  <p className="text-sm font-bold text-slate-700">No notes uploaded yet</p>
+                  <p className="text-xs text-slate-400 mt-1">Select a PDF or file above to publish to students.</p>
                 </div>
-              ))}
+              ) : (
+                notesList.map((note) => (
+                  <div
+                    key={note.noteId}
+                    className="bg-white rounded-[26px] p-4 border border-slate-100 shadow-sm flex items-center justify-between gap-3"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+                        <FiFileText size={18} />
+                      </div>
+                      <div className="min-w-0">
+                        <h4 className="text-sm font-bold text-slate-900 truncate">{note.title}</h4>
+                        <p className="text-[11px] text-slate-400 truncate">
+                          {note.fileName || note.title} • {note.fileSize || '18 KB'} • {note.uploadedDate || 'Today'}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteNote(note.noteId)}
+                      className="w-9 h-9 rounded-full bg-red-50 text-red-500 flex items-center justify-center hover:bg-red-100 shrink-0 cursor-pointer"
+                    >
+                      <FiTrash2 size={15} />
+                    </button>
+                  </div>
+                ))
+              )}
             </div>
           </div>
         ) : activeNav === 'schedule' ? (
@@ -1175,9 +1293,14 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
               </button>
             </div>
 
-            {/* 3 Faculty Summary Cards */}
-            <div className="grid grid-cols-3 gap-2">
-              {FACULTY_TRAINERS.map((trn) => {
+            {/* Real Faculty Summary Cards from Backend */}
+            {facultyTrainers.length === 0 ? (
+              <div className="bg-white rounded-[20px] p-4 border border-slate-100 text-center text-xs font-semibold text-slate-400">
+                No faculty trainers found in database.
+              </div>
+            ) : (
+            <div className={`grid ${facultyTrainers.length === 1 ? 'grid-cols-1' : facultyTrainers.length === 2 ? 'grid-cols-2' : 'grid-cols-3'} gap-2`}>
+              {facultyTrainers.map((trn) => {
                 const isSelected = selectedFacultyFilter === trn.trainerId;
                 return (
                   <div
@@ -1201,20 +1324,22 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                       </div>
                     </div>
                     <div className="mt-2 pt-1.5 border-t border-slate-100 text-[10px] font-extrabold text-[#005FE6]">
-                      {trn.todayCount > 0 ? `${trn.todayCount} Today` : 'Tomorrow'}
+                      {allTimetableSessions.filter((s) => getTrainerIdForSession(s) === trn.trainerId).length} Classes
                     </div>
                   </div>
                 );
               })}
             </div>
+            )}
 
             {/* Faculty Quick Filter Pills */}
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
               {[
-                { id: 'all', label: 'All Faculty (3)' },
-                { id: 'RW-TRN-104', label: 'Prof. Neha' },
-                { id: 'RW-TRN-105', label: 'Rajesh Verma' },
-                { id: 'RW-TRN-108', label: 'Vikram Mehta' },
+                { id: 'all', label: `All Faculty (${facultyTrainers.length})` },
+                ...facultyTrainers.map((trn) => ({
+                  id: trn.trainerId,
+                  label: trn.displayName || trn.name,
+                })),
               ].map((fac) => (
                 <button
                   key={fac.id}
@@ -1243,7 +1368,13 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
               </div>
 
               <div className="space-y-3">
-                {allTimetableSessions.map((ses, idx) => (
+                {allTimetableSessions.length === 0 ? (
+                  <div className="bg-white rounded-[24px] p-6 text-center border border-slate-100 shadow-xs">
+                    <p className="text-sm font-bold text-slate-700">No classes scheduled</p>
+                    <p className="text-xs text-slate-400 mt-1">Tap + Schedule to create a real class session.</p>
+                  </div>
+                ) : (
+                  allTimetableSessions.map((ses, idx) => (
                   <div
                     key={ses.sessionId || idx}
                     className={`bg-white rounded-[24px] p-4 border transition-all shadow-xs ${
@@ -1304,10 +1435,20 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
 
                     {/* Bottom Row: Action button */}
                     <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap">
-                      <span className="text-[10px] font-bold text-slate-400">
-                        {ses.status === 'live' ? `${liveSession?.joinedCount || 28} Students In Room` : 'Timetable Confirmed'}
+                      <span className="text-[10px] font-bold text-[#005FE6]">
+                        {ses.status === 'live'
+                          ? `${liveSession?.joinedCount || 0} Students • ${ses.scheduleBadge || 'Daily Schedule'}`
+                          : ses.scheduleBadge || 'Timetable Confirmed'}
                       </span>
                       <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSession(ses.sessionId)}
+                          title="Delete scheduled class"
+                          className="p-2 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-600 active:scale-95 transition-all cursor-pointer border border-rose-200/70"
+                        >
+                          <FiTrash2 size={12} />
+                        </button>
                         <button
                           type="button"
                           onClick={() => openRescheduleModal(ses)}
@@ -1318,9 +1459,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
-                            if (onStartLive) onStartLive(ses);
-                          }}
+                          onClick={() => handleStartClassSession(ses)}
                           className={`px-4 py-2 rounded-full font-black text-xs transition-all cursor-pointer flex items-center gap-1 ${
                             ses.status === 'live'
                               ? 'bg-[#005FE6] text-white shadow-md shadow-blue-500/25'
@@ -1333,7 +1472,8 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                       </div>
                     </div>
                   </div>
-                ))}
+                ))
+                )}
               </div>
             </div>
           </div>
@@ -1370,43 +1510,106 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
               <div className="absolute inset-y-0 left-0 w-3/4 sm:w-3/5 md:w-1/2 bg-gradient-to-r from-[#003882] via-[#003882]/85 to-transparent pointer-events-none z-5" />
 
               {/* Left Side Content: Clean, concise & uncluttered */}
-              <div className="relative z-10 max-w-[62%] sm:max-w-[55%] md:max-w-[50%] space-y-2.5 sm:space-y-3">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/20 text-[10px] font-black uppercase tracking-wider text-white backdrop-blur-xs">
-                    <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse" />
-                    <span>{isBroadcasting ? 'Live Now' : 'Studio Ready'}</span>
-                  </div>
-                  {pendingJoinRequests.length > 0 && (
-                    <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black shadow animate-pulse">
-                      <span>🔔</span>
-                      <span>{pendingJoinRequests.length} Waiting</span>
+              {(() => {
+                const nextScheduled = !liveSession && upcomingSessions.length > 0 ? upcomingSessions[0] : null;
+                return (
+                  <div className="relative z-10 max-w-[62%] sm:max-w-[55%] md:max-w-[50%] space-y-2.5 sm:space-y-3">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/20 text-[10px] font-black uppercase tracking-wider text-white backdrop-blur-xs">
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            liveSession
+                              ? 'bg-rose-400 animate-pulse'
+                              : nextScheduled
+                              ? 'bg-emerald-400'
+                              : 'bg-slate-300'
+                          }`}
+                        />
+                        <span>
+                          {liveSession
+                            ? 'Live Now'
+                            : nextScheduled
+                            ? nextScheduled.scheduleBadge || 'Scheduled'
+                            : 'No Live Class'}
+                        </span>
+                      </div>
+                      {pendingJoinRequests.length > 0 && (
+                        <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black shadow animate-pulse">
+                          <span>🔔</span>
+                          <span>{pendingJoinRequests.length} Waiting</span>
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
 
-                <div>
-                  <h3 className="text-base sm:text-xl md:text-2xl font-black text-white leading-tight tracking-tight line-clamp-2">
-                    {liveSession?.title || 'AI Prompt Engineering & Meta Ads Scaling'}
-                  </h3>
-                  <p className="text-xs sm:text-sm font-semibold text-blue-100/90 mt-1 truncate">
-                    {liveSession?.batch || 'AI & Digital Marketing • Batch 2026-A1'} • {liveSession?.joinedCount || 28} Active
-                  </p>
-                </div>
+                    <div>
+                      <h3 className="text-base sm:text-xl md:text-2xl font-black text-white leading-tight tracking-tight line-clamp-2">
+                        {liveSession
+                          ? liveSession.title
+                          : nextScheduled
+                          ? nextScheduled.title
+                          : 'No Live Class Scheduled'}
+                      </h3>
+                      <p className="text-xs sm:text-sm font-semibold text-blue-100/90 mt-1 truncate">
+                        {liveSession
+                          ? `${liveSession.batch || 'AI & Digital Marketing'} • ${liveSession.joinedCount || 0} Active`
+                          : nextScheduled
+                          ? `${nextScheduled.timeSlot || 'Scheduled'} • ${nextScheduled.trainerName || trainerProfile.name}`
+                          : 'Tap + Schedule to create a real class'}
+                      </p>
+                    </div>
 
-                {/* Primary Action Button: White pill */}
-                <div className="pt-1.5 sm:pt-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (onStartLive) onStartLive(liveSession);
-                    }}
-                    className="px-4 sm:px-5 py-2 sm:py-2.5 rounded-full bg-white text-slate-900 font-black text-xs sm:text-sm shadow-md hover:bg-slate-50 active:scale-95 transition-all cursor-pointer inline-flex items-center gap-1.5"
-                  >
-                    <span>Enter Live Class</span>
-                    <span>→</span>
-                  </button>
-                </div>
-              </div>
+                    {/* Primary Action Button: White pill */}
+                    <div className="pt-1.5 sm:pt-2 flex items-center gap-2 flex-wrap">
+                      {liveSession ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleStartClassSession(liveSession)}
+                            className="px-4 sm:px-5 py-2 sm:py-2.5 rounded-full bg-white text-slate-900 font-black text-xs sm:text-sm shadow-md hover:bg-slate-50 active:scale-95 transition-all cursor-pointer inline-flex items-center gap-1.5"
+                          >
+                            <span>Enter Live Class</span>
+                            <span>→</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleEndLiveSession(liveSession.sessionId)}
+                            className="px-3.5 py-2 rounded-full bg-rose-500/90 hover:bg-rose-600 text-white font-bold text-xs shadow-md active:scale-95 transition-all cursor-pointer"
+                          >
+                            End Live
+                          </button>
+                        </>
+                      ) : nextScheduled ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleStartClassSession(nextScheduled)}
+                            className="px-4 sm:px-5 py-2 sm:py-2.5 rounded-full bg-white text-slate-900 font-black text-xs sm:text-sm shadow-md hover:bg-slate-50 active:scale-95 transition-all cursor-pointer inline-flex items-center gap-1.5"
+                          >
+                            <span>Start Class</span>
+                            <span>→</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setIsScheduleModalOpen(true)}
+                            className="px-3.5 py-2 rounded-full bg-white/15 hover:bg-white/25 text-white font-bold text-xs border border-white/25 active:scale-95 transition-all cursor-pointer"
+                          >
+                            + Schedule
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setIsScheduleModalOpen(true)}
+                          className="px-4 sm:px-5 py-2 sm:py-2.5 rounded-full bg-white text-slate-900 font-black text-xs sm:text-sm shadow-md hover:bg-slate-50 active:scale-95 transition-all cursor-pointer inline-flex items-center gap-1.5"
+                        >
+                          <span>+ Schedule Class</span>
+                          <span>→</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             {/* 2. Today & Tomorrow Scheduled Classes Section */}
@@ -1441,6 +1644,12 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
               </div>
 
               {/* Bento Grid: Today & Tomorrow Classes */}
+              {filteredUpcomingSessions.length === 0 ? (
+                <div className="bg-white rounded-[24px] p-6 text-center border border-slate-100 shadow-xs">
+                  <p className="text-sm font-bold text-slate-700">No upcoming classes scheduled</p>
+                  <p className="text-xs text-slate-400 mt-1">Tap + Schedule in the bottom bar to add a class.</p>
+                </div>
+              ) : (
               <div className="grid grid-cols-2 gap-3">
                 {filteredUpcomingSessions.map((ses) => (
                   <div
@@ -1513,9 +1722,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                     {/* Vibrant Blue Rounded Pill Action Button */}
                     <button
                       type="button"
-                      onClick={() => {
-                        if (onStartLive) onStartLive(ses);
-                      }}
+                      onClick={() => handleStartClassSession(ses)}
                       className="mt-3 w-full py-2 rounded-full bg-[#2F80ED] text-white font-black text-xs shadow-md shadow-blue-500/20 active:scale-95 transition-all flex items-center justify-center gap-1 cursor-pointer hover:bg-[#005FE6]"
                     >
                       <span>Start Class</span>
@@ -1524,6 +1731,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                   </div>
                 ))}
               </div>
+              )}
             </div>
           </div>
         )}
@@ -1620,8 +1828,8 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                 <label className="text-xs font-black text-slate-900">
                   Assign Faculty Trainer
                 </label>
-                <div className="grid grid-cols-3 gap-2">
-                  {FACULTY_TRAINERS.map((trn) => {
+                <div className={`grid ${facultyTrainers.length === 1 ? 'grid-cols-1' : facultyTrainers.length === 2 ? 'grid-cols-2' : 'grid-cols-3'} gap-2`}>
+                  {facultyTrainers.map((trn) => {
                     const isSelected = scheduleForm.trainerId === trn.trainerId;
                     return (
                       <button
@@ -1645,7 +1853,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                           <img src={trn.avatar} alt={trn.name} className="w-full h-full object-cover" />
                         </div>
                         <div className="text-[10px] font-black text-slate-900 truncate mt-1.5 w-full">
-                          {trn.name.split(' ')[0]} {trn.name.split(' ')[1] || ''}
+                          {trn.name}
                         </div>
                         <div className="text-[8px] font-bold text-slate-400 truncate w-full">
                           {trn.shortRole}
@@ -1748,9 +1956,57 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                   ))}
                 </div>
 
-                <div className="px-3 py-2 rounded-2xl bg-blue-50 text-xs font-bold text-[#005FE6] flex items-center gap-2">
-                  <FiClock size={13} />
-                  <span>{buildFormattedTimeSlot(scheduleForm.day, scheduleForm.startTime, scheduleForm.endTime).timeSlot}</span>
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-black text-slate-900">
+                      Repeat Daily For (Kitne Din Tak)
+                    </label>
+                    <span className="text-[10px] font-extrabold text-[#005FE6]">
+                      Auto Daily Same Time
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {[1, 7, 15, 30, 60, 90].map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => setScheduleForm((prev) => ({ ...prev, durationDays: d }))}
+                        className={`px-2.5 py-1.5 rounded-full text-[10px] font-extrabold cursor-pointer transition-all ${
+                          Number(scheduleForm.durationDays) === d
+                            ? 'bg-[#005FE6] text-white shadow-xs'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        }`}
+                      >
+                        {d === 1 ? '1 Day' : `${d} Days`}
+                      </button>
+                    ))}
+                    <div className="flex items-center gap-1 ml-auto">
+                      <input
+                        type="number"
+                        min={1}
+                        max={365}
+                        value={scheduleForm.durationDays}
+                        onChange={(e) =>
+                          setScheduleForm((prev) => ({
+                            ...prev,
+                            durationDays: e.target.value,
+                          }))
+                        }
+                        className="w-16 px-2.5 py-1 rounded-xl bg-slate-50 border border-slate-200 text-xs font-black text-slate-800 text-center focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#005FE6]"
+                      />
+                      <span className="text-[10px] font-bold text-slate-500">days</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="px-3 py-2 rounded-2xl bg-blue-50 text-xs font-bold text-[#005FE6] flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <FiClock size={13} />
+                    <span>{buildFormattedTimeSlot(scheduleForm.day, scheduleForm.startTime, scheduleForm.endTime).timeSlot}</span>
+                  </div>
+                  <span className="text-[10px] font-black bg-white/80 px-2 py-0.5 rounded-full">
+                    {Number(scheduleForm.durationDays) > 1 ? `Daily • ${scheduleForm.durationDays} Days` : '1 Day'}
+                  </span>
                 </div>
               </div>
 

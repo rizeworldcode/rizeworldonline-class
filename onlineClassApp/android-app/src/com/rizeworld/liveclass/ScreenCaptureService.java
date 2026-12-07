@@ -85,8 +85,11 @@ public class ScreenCaptureService extends Service {
     private int currentPenColor = Color.parseColor("#F15A24"); // Rize Orange default
     private boolean isEraserActive = false;
 
-    private String serverUrl = "http://192.168.31.223:5001";
+    private String serverUrl = "http://192.168.31.19:5001";
     private String roomId = "SES-LIVE-101";
+    private String presenterId = "";
+    private String presenterName = "";
+    private String presenterRole = "trainer";
     private long lastFrameTime = 0;
 
     // Internal Device / Social Media Video Audio Capture
@@ -240,6 +243,9 @@ public class ScreenCaptureService extends Service {
             Intent resultData = intent.getParcelableExtra("resultData");
             String passedServer = intent.getStringExtra("serverUrl");
             String passedRoom = intent.getStringExtra("roomId");
+            String passedPid = intent.getStringExtra("presenterId");
+            String passedPname = intent.getStringExtra("presenterName");
+            String passedProle = intent.getStringExtra("presenterRole");
 
             if (passedServer != null && !passedServer.isEmpty()) {
                 serverUrl = passedServer;
@@ -247,6 +253,9 @@ public class ScreenCaptureService extends Service {
             if (passedRoom != null && !passedRoom.isEmpty()) {
                 roomId = passedRoom;
             }
+            if (passedPid != null) presenterId = passedPid;
+            if (passedPname != null) presenterName = passedPname;
+            if (passedProle != null && !passedProle.isEmpty()) presenterRole = passedProle;
 
             startForegroundWithNotification();
             acquireWakeLock();
@@ -641,19 +650,24 @@ public class ScreenCaptureService extends Service {
             captureHandler = new Handler(captureThread.getLooper());
 
             imageReader = ImageReader.newInstance(targetWidth, targetHeight, PixelFormat.RGBA_8888, 2);
-            virtualDisplay = mediaProjection.createVirtualDisplay(
-                    "RizeWorldBgScreen",
-                    targetWidth,
-                    targetHeight,
-                    density,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                    imageReader.getSurface(),
-                    null,
-                    captureHandler);
 
             isRunning = true;
             MainActivity.notifyJsScreenShareState(true);
             startAudioCapture();
+
+            final Runnable heartbeatRunnable = new Runnable() {
+                @Override
+                public void run() {
+                    if (!isRunning || captureHandler == null) return;
+                    long now = System.currentTimeMillis();
+                    if (latestBase64Frame != null && (now - lastFrameTime) >= 950) {
+                        MainActivity.notifyJsScreenFrame(latestBase64Frame);
+                        uploadFrameToBackend(latestBase64Frame, true);
+                    }
+                    captureHandler.postDelayed(this, 1000);
+                }
+            };
+            captureHandler.postDelayed(heartbeatRunnable, 1000);
 
             imageReader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
                 @Override
@@ -676,19 +690,34 @@ public class ScreenCaptureService extends Service {
                         int rowStride = planes[0].getRowStride();
                         int rowPadding = rowStride - pixelStride * targetWidth;
 
-                        Bitmap bitmap = Bitmap.createBitmap(
-                                targetWidth + rowPadding / pixelStride,
-                                targetHeight,
-                                Bitmap.Config.ARGB_8888);
-                        bitmap.copyPixelsFromBuffer(buffer);
-
-                        Bitmap cropped = Bitmap.createBitmap(bitmap, 0, 0, targetWidth, targetHeight);
-                        if (cropped != bitmap) {
-                            bitmap.recycle();
+                        Bitmap cropped;
+                        if (rowPadding <= 0 && buffer.remaining() >= targetWidth * targetHeight * pixelStride) {
+                            cropped = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888);
+                            cropped.copyPixelsFromBuffer(buffer);
+                        } else {
+                            cropped = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888);
+                            int[] pixels = new int[targetWidth * targetHeight];
+                            byte[] rowBytes = new byte[targetWidth * pixelStride];
+                            int maxBuf = buffer.limit();
+                            for (int y = 0; y < targetHeight; y++) {
+                                int rowOffset = y * rowStride;
+                                if (rowOffset + targetWidth * pixelStride > maxBuf) break;
+                                buffer.position(rowOffset);
+                                buffer.get(rowBytes, 0, targetWidth * pixelStride);
+                                for (int x = 0; x < targetWidth; x++) {
+                                    int i = x * pixelStride;
+                                    int r = rowBytes[i] & 0xFF;
+                                    int g = rowBytes[i + 1] & 0xFF;
+                                    int b = rowBytes[i + 2] & 0xFF;
+                                    int a = rowBytes[i + 3] & 0xFF;
+                                    pixels[y * targetWidth + x] = (a << 24) | (r << 16) | (g << 8) | b;
+                                }
+                            }
+                            cropped.setPixels(pixels, 0, targetWidth, 0, 0, targetWidth, targetHeight);
                         }
 
                         ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                        cropped.compress(Bitmap.CompressFormat.JPEG, 55, baos);
+                        cropped.compress(Bitmap.CompressFormat.JPEG, 58, baos);
                         cropped.recycle();
 
                         final String base64Jpeg = "data:image/jpeg;base64," +
@@ -698,7 +727,8 @@ public class ScreenCaptureService extends Service {
 
                         MainActivity.notifyJsScreenFrame(base64Jpeg);
                         uploadFrameToBackend(base64Jpeg, true);
-                    } catch (Exception ignored) {
+                    } catch (Throwable t) {
+                        android.util.Log.e("RizeScreenShare", "Frame capture error", t);
                     } finally {
                         if (image != null) {
                             try {
@@ -709,6 +739,16 @@ public class ScreenCaptureService extends Service {
                     }
                 }
             }, captureHandler);
+
+            virtualDisplay = mediaProjection.createVirtualDisplay(
+                    "RizeWorldBgScreen",
+                    targetWidth,
+                    targetHeight,
+                    density,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    imageReader.getSurface(),
+                    null,
+                    captureHandler);
 
         } catch (Exception e) {
             stopCaptureAndService();
@@ -723,10 +763,13 @@ public class ScreenCaptureService extends Service {
             public void run() {
                 String[] hosts = new String[] {
                         serverUrl,
-                        "http://192.168.31.223:5001",
-                        "http://192.168.31.20:5001",
-                        "http://10.0.2.2:5001"
+                        "http://192.168.31.19:5001",
+                        "http://10.0.2.2:5001",
+                        "http://localhost:5001"
                 };
+                String safePid = presenterId != null ? presenterId.replace("\"", "") : "";
+                String safePname = presenterName != null ? presenterName.replace("\"", "") : "";
+                String safeProle = presenterRole != null ? presenterRole.replace("\"", "") : "trainer";
                 for (String h : hosts) {
                     if (h == null || h.isEmpty())
                         continue;
@@ -735,14 +778,14 @@ public class ScreenCaptureService extends Service {
                         URL url = new URL(h + "/api/sessions/" + roomId + "/screen-frame");
                         conn = (HttpURLConnection) url.openConnection();
                         conn.setRequestMethod("POST");
-                        conn.setConnectTimeout(1200);
-                        conn.setReadTimeout(1200);
+                        conn.setConnectTimeout(1500);
+                        conn.setReadTimeout(1500);
                         conn.setDoOutput(true);
                         conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
 
                         String jsonPayload;
                         if (active && base64Jpeg != null) {
-                            jsonPayload = "{\"active\":true,\"frame\":\"" + base64Jpeg + "\"}";
+                            jsonPayload = "{\"active\":true,\"presenterId\":\"" + safePid + "\",\"presenterName\":\"" + safePname + "\",\"presenterRole\":\"" + safeProle + "\",\"frame\":\"" + base64Jpeg + "\"}";
                         } else {
                             jsonPayload = "{\"active\":false}";
                         }
@@ -925,9 +968,9 @@ public class ScreenCaptureService extends Service {
             public void run() {
                 String[] hosts = new String[] {
                         serverUrl,
-                        "http://192.168.31.223:5001",
-                        "http://192.168.31.20:5001",
-                        "http://10.0.2.2:5001"
+                        "http://192.168.31.19:5001",
+                        "http://10.0.2.2:5001",
+                        "http://localhost:5001"
                 };
                 for (String h : hosts) {
                     if (h == null || h.isEmpty()) continue;

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   FiArrowLeft,
   FiUserPlus,
+  FiUsers,
   FiVolume2,
   FiVolumeX,
   FiCopy,
@@ -92,6 +93,8 @@ export default function TrainerMeetStudio({
   isMicOn,
   isCameraOn,
   isSystemScreenSharing,
+  isLocalScreenSharing = false,
+  screenPresenterName = '',
   sharedScreenFrame,
   uploadedFileName,
   activeStudentCameras,
@@ -100,6 +103,7 @@ export default function TrainerMeetStudio({
   bindPipVideoRef,
   cameraFacing,
   fileInputRef,
+  onShareFileClick,
   canvasRef,
   wbTool,
   setWbTool,
@@ -123,6 +127,10 @@ export default function TrainerMeetStudio({
   onToggleScreenShare,
   onClearSharedFile,
   onRespondJoin,
+  onMuteStudent,
+  onUnmuteStudent,
+  onRemoveStudent,
+  mutedStudentIds = [],
   onSwitchMode,
   onEndClass,
   onBack,
@@ -143,9 +151,11 @@ export default function TrainerMeetStudio({
   unreadQaCount = 0,
   onClearUnreadQa,
   initialOpenQa = false,
+  whiteboardSlide = null,
+  onUploadSlide,
 }) {
   // 'meet' = Dark Google Meet View (Ref Images 1-3) | 'studio' = Light Slide/Annotation Studio (Ref Images 4-6)
-  const [studioMode, setStudioMode] = useState('meet');
+  const [studioMode, setStudioMode] = useState(() => (mainMode === 'whiteboard' ? 'studio' : 'meet'));
   const [drawerOpen, setDrawerOpen] = useState(Boolean(initialOpenQa));
   const [drawerTab, setDrawerTab] = useState(initialOpenQa ? 'qa' : 'people'); // 'people' | 'info' | 'tools' | 'qa'
   const [peopleSearch, setPeopleSearch] = useState('');
@@ -153,6 +163,7 @@ export default function TrainerMeetStudio({
   const [showReactions, setShowReactions] = useState(false);
   const [floatingReaction, setFloatingReaction] = useState(null);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [activeStudentMenuId, setActiveStudentMenuId] = useState(null);
   const [copiedLink, setCopiedLink] = useState(false);
 
   // Annotation Studio (Ref Images 4-6) state
@@ -163,7 +174,15 @@ export default function TrainerMeetStudio({
   const [uploadedSlide, setUploadedSlide] = useState(null);
   const slideImageInputRef = useRef(null);
   const [floatingPipPos, setFloatingPipPos] = useState(null);
-  const [swapTwoStage, setSwapTwoStage] = useState(false);
+  const [swapTwoStage, setSwapTwoStage] = useState(true);
+
+  useEffect(() => {
+    if (mainMode === 'whiteboard') {
+      setStudioMode('studio');
+    } else if (mainMode === 'video' || mainMode === 'screen') {
+      setStudioMode('meet');
+    }
+  }, [mainMode]);
   const [videoFitContain, setVideoFitContain] = useState(true);
   const pipRefToUse = bindPipVideoRef || pipVideoRef;
   const videoMirrorClass = cameraFacing === 'user' ? '-scale-x-100' : '';
@@ -280,7 +299,7 @@ export default function TrainerMeetStudio({
     return `${m}:${s}`;
   };
 
-  const inviteLinkText = `${apiHost?.replace(/^https?:\/\//, '') || '192.168.31.223:5001'}/join/${roomId}`;
+  const inviteLinkText = `${apiHost?.replace(/^https?:\/\//, '') || '192.168.31.19:5001'}/join/${roomId}`;
 
   const handleCopyInvite = () => {
     if (navigator.clipboard?.writeText) {
@@ -403,7 +422,9 @@ export default function TrainerMeetStudio({
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
-        setUploadedSlide({ title: file.name, image: reader.result });
+        const slideObj = { title: file.name, image: reader.result };
+        setUploadedSlide(slideObj);
+        if (onUploadSlide) onUploadSlide(slideObj);
         setStudioMode('studio');
         if (onSwitchMode) onSwitchMode('whiteboard');
       }
@@ -646,7 +667,11 @@ export default function TrainerMeetStudio({
           <div className="flex items-center gap-1 sm:gap-2 relative shrink-0">
             <button
               type="button"
-              onClick={() => onClearWhiteboard && onClearWhiteboard()}
+              onClick={() => {
+                setUploadedSlide(null);
+                if (onUploadSlide) onUploadSlide(null);
+                if (onClearWhiteboard) onClearWhiteboard();
+              }}
               className="px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full border border-rose-200 bg-rose-50 text-rose-600 text-[10px] sm:text-[11px] font-bold hover:bg-rose-100 active:scale-95 transition cursor-pointer"
               title="Clear Board"
             >
@@ -697,10 +722,10 @@ export default function TrainerMeetStudio({
             </div>
           )}
           <div className="w-full h-full max-w-5xl rounded-2xl bg-white shadow-md border border-slate-200 overflow-hidden relative flex items-center justify-center">
-            {uploadedSlide?.image ? (
+            {(whiteboardSlide || uploadedSlide)?.image ? (
               <img
-                src={uploadedSlide.image}
-                alt={uploadedSlide.title}
+                src={(whiteboardSlide || uploadedSlide).image}
+                alt={(whiteboardSlide || uploadedSlide).title}
                 className="absolute inset-0 w-full h-full object-contain pointer-events-none select-none"
               />
             ) : (
@@ -766,14 +791,47 @@ export default function TrainerMeetStudio({
               <FiArrowLeft size={18} />
             </button>
 
-            <div className="px-3.5 py-2 rounded-full bg-[#202124] border border-white/10 text-xs font-medium text-slate-200 flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-              <span>
-                {inCallStudents.length === 0
-                  ? "You're the only one here"
-                  : `${roomId} • ${inCallStudents.length + 1} in class`}
+            <button
+              type="button"
+              onClick={() => openPeopleDrawer('people')}
+              className="px-3 py-1.5 rounded-full bg-[#202124] hover:bg-[#3C4043] border border-white/10 text-xs font-semibold text-slate-100 flex items-center gap-2 cursor-pointer transition max-w-[230px] sm:max-w-xs"
+              title="Tap to see who is connected"
+            >
+              {allStudentsInCall.length > 0 ? (
+                <div className="flex -space-x-2 shrink-0">
+                  {allStudentsInCall.slice(0, 3).map((st, idx) => (
+                    <AvatarCircle
+                      key={st.instituteId || st.id || idx}
+                      src={normalizeAvatarUrl(st.avatar, './assets/avatar_boy.png')}
+                      alt={st.name || 'Student'}
+                      initial={(st.name || 'S').slice(0, 1).toUpperCase()}
+                      bgColor="#1A73E8"
+                      sizeClass="w-6 h-6"
+                      textClass="text-[10px]"
+                      extraClass="ring-2 ring-[#202124]"
+                    />
+                  ))}
+                </div>
+              ) : (
+                <AvatarCircle
+                  src={normalizeAvatarUrl(myAvatar || user?.avatarUrl || user?.avatar, './assets/trainer_avatar.jpg')}
+                  alt={user?.name || 'Trainer'}
+                  initial={(user?.name || 'T').slice(0, 1).toUpperCase()}
+                  bgColor="#E91E63"
+                  sizeClass="w-6 h-6"
+                  textClass="text-[10px]"
+                  extraClass="ring-2 ring-[#202124] shrink-0"
+                />
+              )}
+              <span className="truncate">
+                {allStudentsInCall.length === 0
+                  ? 'Waiting for students'
+                  : allStudentsInCall.length === 1
+                  ? `${allStudentsInCall[0].name} • 1 in call`
+                  : `${allStudentsInCall[0].name} +${allStudentsInCall.length - 1} more`}
               </span>
-            </div>
+              <FiUsers size={13} className="text-slate-400 shrink-0" />
+            </button>
 
             {/* Mint Green Waiting-to-Join Icon Badge (Exact match to Ref Image 1 & 2!) */}
             {pendingJoinRequests.length > 0 && (
@@ -860,15 +918,30 @@ export default function TrainerMeetStudio({
             </div>
           )}
 
-          {/* 1. SCREEN SHARE ACTIVE */}
-          {sharedScreenFrame ? (
+          {/* 1. SCREEN SHARE ACTIVE (Trainer OR Student presenting!) */}
+          {(sharedScreenFrame || isSystemScreenSharing || mainMode === 'screen') ? (
             <div className="w-full h-full max-w-4xl flex flex-col items-center justify-center relative py-2">
-              <div className="w-full flex items-center justify-between mb-2 px-1">
+              <div className="w-full flex items-center justify-between gap-2 mb-2 px-1 flex-wrap">
                 <div className="px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-xs font-bold flex items-center gap-1.5">
                   <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                  <span>{uploadedFileName ? `Presenting: ${uploadedFileName}` : "You're presenting your screen"}</span>
+                  <span>
+                    {uploadedFileName
+                      ? `Presenting: ${uploadedFileName}`
+                      : isLocalScreenSharing
+                      ? "You're presenting your screen"
+                      : `${screenPresenterName || 'Participant'} is presenting`}
+                  </span>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  {onShareFileClick && (
+                    <button
+                      type="button"
+                      onClick={onShareFileClick}
+                      className="px-3 py-1.5 rounded-full bg-[#3C4043] hover:bg-[#4E5256] text-white text-xs font-bold cursor-pointer"
+                    >
+                      Share Image / Slide
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={enterAnnotationStudio}
@@ -887,11 +960,21 @@ export default function TrainerMeetStudio({
                 </div>
               </div>
               <div className="flex-1 w-full rounded-2xl overflow-hidden bg-black border border-white/10 flex items-center justify-center">
-                <img
-                  src={sharedScreenFrame}
-                  alt="Shared Screen"
-                  className="max-w-full max-h-full object-contain"
-                />
+                {sharedScreenFrame ? (
+                  <img
+                    src={sharedScreenFrame}
+                    alt="Shared Screen"
+                    className="max-w-full max-h-full object-contain"
+                  />
+                ) : (
+                  <div className="text-center p-6 space-y-2 text-slate-300">
+                    <MdPresentToAll size={38} className="mx-auto text-[#A8C7FA] animate-pulse" />
+                    <div className="text-sm font-bold text-white">Starting live screen broadcast...</div>
+                    <div className="text-xs text-slate-400">
+                      Confirm "Start now" on the prompt or tap "Share Image / Slide" above.
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           ) : swapTwoStage ? (
@@ -1354,7 +1437,9 @@ export default function TrainerMeetStudio({
               >
                 <FiX size={18} />
               </button>
-              <h3 className="text-base font-bold text-slate-900 truncate">{roomId}</h3>
+              <h3 className="text-base font-bold text-slate-900 truncate">
+                Connected ({allStudentsInCall.length + 1})
+              </h3>
             </div>
 
             {/* People Tab */}
@@ -1528,42 +1613,95 @@ export default function TrainerMeetStudio({
                     </div>
 
                     {/* Admitted Students */}
-                    {filteredInCallStudents.map((st, idx) => (
-                      <div
-                        key={st.instituteId || idx}
-                        className="flex items-center justify-between gap-2 py-1"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="relative shrink-0">
-                            <AvatarCircle
-                              src={normalizeAvatarUrl(st.avatar, './assets/avatar_boy.png')}
-                              alt={st.name || 'Student'}
-                              initial={st.name?.slice(0, 1).toUpperCase() || 'S'}
-                              bgColor="#1E293B"
-                              sizeClass="w-9 h-9"
-                              textClass="text-xs"
-                            />
-                            <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-[#1E8E3E] border-2 border-white" />
+                    {filteredInCallStudents.map((st, idx) => {
+                      const stKey = st.instituteId || st.id || `stu-${idx}`;
+                      const isMenuOpen = activeStudentMenuId === stKey;
+                      const isMutedByTrainer = mutedStudentIds.includes(String(st.instituteId || st.id || '').trim().toUpperCase());
+                      return (
+                        <div
+                          key={stKey}
+                          className="flex items-center justify-between gap-2 py-1 relative"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="relative shrink-0">
+                              <AvatarCircle
+                                src={normalizeAvatarUrl(st.avatar, './assets/avatar_boy.png')}
+                                alt={st.name || 'Student'}
+                                initial={st.name?.slice(0, 1).toUpperCase() || 'S'}
+                                bgColor="#1E293B"
+                                sizeClass="w-9 h-9"
+                                textClass="text-xs"
+                              />
+                              <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-[#1E8E3E] border-2 border-white" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-slate-900 truncate">
+                                {st.name}
+                              </div>
+                              <div className="text-[10px] text-slate-500 truncate">
+                                {st.instituteId}{isMutedByTrainer ? ' • Muted' : ''}
+                              </div>
+                            </div>
                           </div>
-                          <div className="min-w-0">
-                            <div className="text-xs font-bold text-slate-900 truncate">
-                              {st.name}
-                            </div>
-                            <div className="text-[10px] text-slate-500 truncate">
-                              {st.instituteId}
-                            </div>
+                          <div className="flex items-center gap-1.5 shrink-0 text-slate-500 relative">
+                            {isStudentMicOn(st) && !isMutedByTrainer ? (
+                              <FiMic size={15} className="text-emerald-600" />
+                            ) : (
+                              <FiMicOff size={15} className={isMutedByTrainer ? 'text-rose-500' : ''} />
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setActiveStudentMenuId(isMenuOpen ? null : stKey)}
+                              className="w-7 h-7 rounded-full hover:bg-slate-100 text-slate-600 flex items-center justify-center cursor-pointer"
+                              title="Student options"
+                            >
+                              <FiMoreVertical size={15} />
+                            </button>
+
+                            {isMenuOpen && (
+                              <div className="absolute right-0 top-8 z-50 w-44 bg-white rounded-2xl shadow-xl border border-slate-200 p-1.5 space-y-1">
+                                {isMutedByTrainer ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setActiveStudentMenuId(null);
+                                      if (onUnmuteStudent) onUnmuteStudent(st);
+                                    }}
+                                    className="w-full px-3 py-2 rounded-xl hover:bg-emerald-50 text-left text-xs font-bold text-emerald-700 flex items-center gap-2 cursor-pointer"
+                                  >
+                                    <FiMic size={13} className="text-emerald-600" />
+                                    <span>Unmute Student</span>
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setActiveStudentMenuId(null);
+                                      if (onMuteStudent) onMuteStudent(st);
+                                    }}
+                                    className="w-full px-3 py-2 rounded-xl hover:bg-slate-100 text-left text-xs font-bold text-slate-800 flex items-center gap-2 cursor-pointer"
+                                  >
+                                    <FiMicOff size={13} className="text-slate-600" />
+                                    <span>Mute Student</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setActiveStudentMenuId(null);
+                                    if (onRemoveStudent) onRemoveStudent(st);
+                                  }}
+                                  className="w-full px-3 py-2 rounded-xl hover:bg-rose-50 text-left text-xs font-bold text-rose-600 flex items-center gap-2 cursor-pointer"
+                                >
+                                  <FiPhoneOff size={13} className="text-rose-600" />
+                                  <span>Remove from Class</span>
+                                </button>
+                              </div>
+                            )}
                           </div>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0 text-slate-500">
-                          {isStudentMicOn(st) ? (
-                            <FiMic size={15} className="text-emerald-600" />
-                          ) : (
-                            <FiMicOff size={15} />
-                          )}
-                          <FiMoreVertical size={15} />
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
 
                     {filteredInCallStudents.length === 0 && (
                       <div className="text-[11px] text-slate-400 pt-1">

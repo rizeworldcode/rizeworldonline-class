@@ -1,0 +1,60 @@
+const mongoose = require('mongoose');
+
+const sessionSchema = new mongoose.Schema(
+  {
+    sessionId: {
+      type: String,
+      required: true,
+      unique: true,
+    },
+    title: {
+      type: String,
+      required: true,
+    },
+    trainerName: {
+      type: String,
+      required: true,
+    },
+    trainerId: {
+      type: String,
+      default: 'RW-TRN-104',
+    },
+    batch: {
+      type: String,
+      default: 'AI & Digital Marketing',
+    },
+    status: {
+      type: String,
+      enum: ['live', 'upcoming', 'completed'],
+      default: 'upcoming',
+    },
+    dayCategory: {
+      type: String,
+      enum: ['today', 'tomorrow'],
+      default: 'today',
+    },
+    timeSlot: {
+      type: String,
+      required: true,
+    },
+    countdownBadge: {
+      type: String,
+      default: 'Scheduled',
+    },
+    startedAgo: {
+      type: String,
+      default: 'Started 18m ago',
+    },
+    joinedCount: {
+      type: Number,
+      default: 26,
+    },
+    roomCode: {
+      type: String,
+      default: 'RW-LIVE-101',
+    },
+  },
+  { timestamps: true }
+);
+
+module.exports = mongoose.model('Session', sessionSchema);

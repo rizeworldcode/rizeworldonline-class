@@ -1,7 +1,7 @@
 #!/bin/zsh
 set -e
 
-WORKDIR="/Users/vikasjangid/Downloads/rezworld/onlineClassApp"
+WORKDIR="/Users/vikasjangid/Downloads/rezworld/onlineClassApp/onlineClassApp"
 SDK="/Users/vikasjangid/Library/Android/sdk"
 BUILD_TOOLS="$SDK/build-tools/35.0.0"
 PLATFORM="$SDK/platforms/android-35/android.jar"

@@ -19,9 +19,21 @@ const sessionSchema = new mongoose.Schema(
       type: String,
       default: 'RW-TRN-104',
     },
+    trainerAvatar: {
+      type: String,
+      default: '/assets/trainer_avatar.jpg',
+    },
     batch: {
       type: String,
       default: 'AI & Digital Marketing',
+    },
+    domain: {
+      type: String,
+      default: 'Marketing',
+    },
+    avatar: {
+      type: String,
+      default: '/assets/trainer_avatar.jpg',
     },
     status: {
       type: String,
@@ -52,6 +64,34 @@ const sessionSchema = new mongoose.Schema(
     roomCode: {
       type: String,
       default: 'RW-LIVE-101',
+    },
+    startDate: {
+      type: String,
+      default: '',
+    },
+    endDate: {
+      type: String,
+      default: '',
+    },
+    durationDays: {
+      type: Number,
+      default: 30,
+    },
+    dailyStartTime: {
+      type: String,
+      default: '',
+    },
+    dailyEndTime: {
+      type: String,
+      default: '',
+    },
+    dailyTimeRange: {
+      type: String,
+      default: '',
+    },
+    isRecurring: {
+      type: Boolean,
+      default: true,
     },
   },
   { timestamps: true }

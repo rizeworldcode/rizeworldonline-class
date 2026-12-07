@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import LoginScreen from './components/LoginScreen.jsx';
 import StudentDashboard from './components/StudentDashboard.jsx';
 import TrainerDashboard from './components/TrainerDashboard.jsx';
 import LiveClassRoom from './components/LiveClassRoom.jsx';
+import { resolveWorkingApiBase } from './apiConfig.js';
 
 export default function App() {
   const [authData, setAuthData] = useState(() => {
@@ -12,6 +13,27 @@ export default function App() {
   });
 
   const [activeLiveSession, setActiveLiveSession] = useState(null);
+
+  useEffect(() => {
+    const token = authData?.token;
+    if (!token || token.startsWith('offline-') || token.startsWith('demo-')) return;
+    let cancelled = false;
+    resolveWorkingApiBase()
+      .then(async (host) => {
+        const res = await fetch(`${host}/api/auth/me`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const data = await res.json();
+        if (!cancelled && res.ok && data.success && data.user) {
+          localStorage.setItem('rizeworld_user', JSON.stringify(data.user));
+          setAuthData((prev) => (prev ? { ...prev, user: data.user } : prev));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [authData?.token]);
 
   const handleLoginSuccess = (data) => {
     localStorage.setItem('rizeworld_token', data.token);

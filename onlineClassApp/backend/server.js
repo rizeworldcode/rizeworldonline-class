@@ -1,5 +1,6 @@
 const express = require('express');
 const http = require('http');
+const https = require('https');
 const path = require('path');
 const fs = require('fs');
 const { Server } = require('socket.io');
@@ -7,11 +8,15 @@ const cors = require('cors');
 const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-require('dotenv').config();
+require('dotenv').config({ path: path.join(__dirname, '.env') });
+if (fs.existsSync(path.join(__dirname, '.env.local'))) {
+  require('dotenv').config({ path: path.join(__dirname, '.env.local'), override: true });
+}
 
 const User = require('./models/User');
 const Session = require('./models/Session');
 const Note = require('./models/Note');
+const { initAuthModels } = require('./models/ExternalModels');
 
 const app = express();
 app.use(cors());
@@ -130,176 +135,172 @@ const DEFAULT_ACCOUNTS = [
   },
 ];
 
-// Default seeded Live & Upcoming Class Sessions
-const DEFAULT_SESSIONS = [
-  {
-    sessionId: 'SES-LIVE-101',
-    title: 'AI Prompt Engineering & Meta Ads Scaling',
-    trainerName: 'Prof. Neha Sharma',
-    trainerId: 'RW-TRN-104',
-    trainerAvatar: '/assets/trainer_avatar.jpg',
-    batch: 'AI & Digital Marketing • Batch 2026-A1',
-    domain: 'Marketing',
-    status: 'live',
-    dayCategory: 'today',
-    timeSlot: 'Today • 12:00 PM – 01:30 PM',
-    countdownBadge: 'LIVE NOW',
-    startedAgo: 'Started 18m ago',
-    joinedCount: 28,
-    roomCode: 'RW-AI-101',
-    avatar: '/assets/clear_mentor_banner.jpg',
-  },
-  {
-    sessionId: 'SES-UP-101',
-    title: 'Meta Performance Max Ads',
-    trainerName: 'Prof. Neha Sharma',
-    trainerId: 'RW-TRN-104',
-    trainerAvatar: '/assets/trainer_avatar.jpg',
-    batch: 'AI & Digital Marketing • Batch 2026-A1',
-    domain: 'Marketing',
-    status: 'upcoming',
-    dayCategory: 'today',
-    timeSlot: 'Today • 05:00 PM – 06:30 PM',
-    countdownBadge: 'Today • 05:00 PM',
-    joinedCount: 0,
-    roomCode: 'RW-META-101',
-    avatar: '/assets/featured_course_girl.jpg',
-  },
-  {
-    sessionId: 'SES-UP-102',
-    title: 'Google Search Ads & Keyword Bidding',
-    trainerName: 'Rajesh Verma',
-    trainerId: 'RW-TRN-105',
-    trainerAvatar: '/assets/featured_course_girl.jpg',
-    batch: 'AI & Digital Marketing • Batch 2026-A1',
-    domain: 'Marketing',
-    status: 'upcoming',
-    dayCategory: 'today',
-    timeSlot: 'Today • 02:30 PM – 04:00 PM',
-    countdownBadge: 'Today • Starts in 2h',
-    joinedCount: 0,
-    roomCode: 'RW-ADS-102',
-    avatar: '/assets/featured_course_girl.jpg',
-  },
-  {
-    sessionId: 'SES-UP-103',
-    title: 'ChatGPT Automation for Social Media',
-    trainerName: 'Vikram Mehta',
-    trainerId: 'RW-TRN-108',
-    trainerAvatar: '/assets/avatar_boy.png',
-    batch: 'AI & Performance Marketing',
-    domain: 'Investing',
-    status: 'upcoming',
-    dayCategory: 'tomorrow',
-    timeSlot: 'Tomorrow • 11:00 AM – 12:30 PM',
-    countdownBadge: 'Tomorrow • 11:00 AM',
-    joinedCount: 0,
-    roomCode: 'RW-GPT-103',
-    avatar: '/assets/student_girl_hero.png',
-  },
-  {
-    sessionId: 'SES-UP-104',
-    title: 'SEO Audit & AI Content Ranking',
-    trainerName: 'Vikram Mehta',
-    trainerId: 'RW-TRN-108',
-    trainerAvatar: '/assets/avatar_boy.png',
-    batch: 'AI & Digital Marketing • Batch 2026-B2',
-    domain: 'Finance',
-    status: 'upcoming',
-    dayCategory: 'tomorrow',
-    timeSlot: 'Tomorrow • 04:00 PM – 05:30 PM',
-    countdownBadge: 'Tomorrow • 04:00 PM',
-    joinedCount: 0,
-    roomCode: 'RW-SEO-104',
-    avatar: '/assets/trainer_avatar.jpg',
-  },
-];
+// Default seeded Live & Upcoming Class Sessions (kept empty so only real classes appear)
+const DEFAULT_SESSIONS = [];
 
 let isMongoConnected = false;
+let isAuthMongoConnected = false;
+let authModels = null;
 const memoryUsers = [];
 let memorySessions = [...DEFAULT_SESSIONS];
 
-// Default seeded Class Notes so Students can test downloading notes immediately
-const DEFAULT_NOTES = [
-  {
-    noteId: 'NOTE-101',
-    title: 'AI Prompt Engineering Master Guide & Cheat Sheet',
-    description: 'Complete framework for ChatGPT, Claude & Midjourney ad copywriting prompts with 25 real institute templates.',
-    subject: 'Generative AI & Prompting',
-    trainerName: 'Prof. Neha Sharma',
-    trainerId: 'RW-TRN-104',
-    fileName: 'RizeWorld_AI_Prompt_Engineering_Notes.txt',
-    fileType: 'text/plain',
-    fileSize: '18 KB',
-    uploadedDate: 'Today • 11:30 AM',
-    downloadsCount: 24,
-    fileData:
-      'RIZEWORLD INSTITUTE OF AI & DIGITAL MARKETING\n' +
-      '==================================================\n' +
-      'Topic: AI Prompt Engineering Master Guide & Cheat Sheet\n' +
-      'Faculty: Prof. Neha Sharma (RW-TRN-104)\n\n' +
-      '1. THE R.I.Z.E. PROMPT FRAMEWORK:\n' +
-      '   - R (Role): Act as a Senior Performance Marketing Strategist.\n' +
-      '   - I (Intent): Write 5 high-converting Meta Ad hooks for an EdTech course.\n' +
-      '   - Z (Zone/Audience): Target 18-30 yr students & working professionals in India.\n' +
-      '   - E (Execution Format): Output in a table with Hook, Primary Text, and CTA.\n\n' +
-      '2. META ADVANTAGE+ SCALING CHECKLIST:\n' +
-      '   - Test minimum 3-5 distinct creative angles per ad set.\n' +
-      '   - Keep Audience Broad (Age + Location only) once Pixel has 50+ conversions.\n' +
-      '   - Scale winning campaign budget by 20% every 48-72 hours.\n',
-  },
-  {
-    noteId: 'NOTE-102',
-    title: 'Meta & Google Ads ROAS Scaling Playbook (2026)',
-    description: 'Step-by-step bidding strategy, keyword match types, negative keyword lists, and CPA optimization rules.',
-    subject: 'Performance Marketing',
-    trainerName: 'Prof. Neha Sharma',
-    trainerId: 'RW-TRN-104',
-    fileName: 'RizeWorld_Meta_Google_Ads_Playbook.txt',
-    fileType: 'text/plain',
-    fileSize: '22 KB',
-    uploadedDate: 'Yesterday',
-    downloadsCount: 31,
-    fileData:
-      'RIZEWORLD INSTITUTE OF AI & DIGITAL MARKETING\n' +
-      '==================================================\n' +
-      'Topic: Meta & Google Ads ROAS Scaling Playbook\n' +
-      'Faculty: Prof. Neha Sharma\n\n' +
-      '1. GOOGLE SEARCH ADS BIDDING:\n' +
-      '   - Start with Maximize Clicks (with Max CPC cap) for first 14 days.\n' +
-      '   - Switch to Maximize Conversions (Target CPA) after 30+ tracked conversions.\n' +
-      '   - Use Phrase Match ("ai digital marketing course") + Exact Match ([digital marketing institute]).\n\n' +
-      '2. LANDING PAGE CONVERSION FORMULA:\n' +
-      '   - Above the fold: Clear Value Proposition + Trust Badge + Instant WhatsApp/Lead Form.\n' +
-      '   - Page speed must be under 2.2 seconds on 4G/5G mobile devices.\n',
-  },
-  {
-    noteId: 'NOTE-103',
-    title: 'Technical SEO Audit & AI Content Ranking Checklist',
-    description: 'On-page SEO checklist, Core Web Vitals optimization, schema markup, and AI search engine (SGE) ranking factors.',
-    subject: 'SEO & Content Marketing',
-    trainerName: 'Vikram Mehta',
-    trainerId: 'RW-TRN-108',
-    fileName: 'RizeWorld_SEO_Audit_Checklist.txt',
-    fileType: 'text/plain',
-    fileSize: '15 KB',
-    uploadedDate: '2 days ago',
-    downloadsCount: 19,
-    fileData:
-      'RIZEWORLD INSTITUTE OF AI & DIGITAL MARKETING\n' +
-      '==================================================\n' +
-      'Topic: Technical SEO Audit & AI Content Ranking Checklist\n' +
-      'Faculty: Vikram Mehta\n\n' +
-      '1. ON-PAGE SEO MUST-HAVES:\n' +
-      '   - Primary keyword in Title tag (under 60 chars), H1, and first 100 words.\n' +
-      '   - Internal links to 3-5 related pillar articles.\n' +
-      '   - FAQ Schema JSON-LD for Google AI Overviews visibility.\n',
-  },
-];
+function escapeRegex(value) {
+  return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
-let memoryNotes = [...DEFAULT_NOTES];
+async function verifyPasswordFlexible(rawPassword, storedHashOrPlain, optionalPlain) {
+  const pwd = String(rawPassword || '');
+  if (optionalPlain && pwd === String(optionalPlain)) return true;
+  if (!storedHashOrPlain) return false;
+  const candidate = String(storedHashOrPlain);
+  if (/^\$2[aby]\$\d+\$/.test(candidate)) {
+    return bcrypt.compare(pwd, candidate);
+  }
+  return pwd === candidate;
+}
+
+function formatExternalStudentUser(doc, batches = []) {
+  const studentObj = typeof doc.toObject === 'function' ? doc.toObject() : doc;
+  const admissions = Array.isArray(studentObj.admissions) ? studentObj.admissions : [];
+  const latestAdmission = admissions.length > 0 ? admissions[admissions.length - 1] : null;
+  const courses =
+    latestAdmission?.courses?.length > 0
+      ? latestAdmission.courses
+      : Array.isArray(studentObj.selected_course_name)
+      ? studentObj.selected_course_name
+      : [];
+  const courseDuration = latestAdmission?.courseDuration || studentObj.course_duration || '';
+  const totalFee =
+    latestAdmission && typeof latestAdmission.totalFee === 'number'
+      ? latestAdmission.totalFee
+      : studentObj.total_fee || 0;
+  const totalPaidFee =
+    latestAdmission && typeof latestAdmission.totalPaidFee === 'number'
+      ? latestAdmission.totalPaidFee
+      : studentObj.total_paid_fee || 0;
+  const pendingFee =
+    latestAdmission && typeof latestAdmission.pendingFee === 'number'
+      ? latestAdmission.pendingFee
+      : studentObj.pending_fee || 0;
+  const feesStatus = latestAdmission?.feesStatus || studentObj.status || 'Pending';
+
+  const matchedBatch = (batches || []).find(
+    (b) =>
+      Array.isArray(b.students) &&
+      b.students.some(
+        (sid) =>
+          String(sid) === String(studentObj._id) ||
+          String(sid).toUpperCase() === String(studentObj.student_ID || '').toUpperCase()
+      )
+  );
+
+  const certificates = [
+    ...(Array.isArray(studentObj.certificates) ? studentObj.certificates : []),
+    ...admissions.flatMap((a) => (Array.isArray(a.certificates) ? a.certificates : [])),
+  ];
+
+  return {
+    id: studentObj._id,
+    instituteId: String(studentObj.student_ID || '').trim().toUpperCase(),
+    name: String(studentObj.student_name || '').trim(),
+    role: 'student',
+    email: studentObj.email || '',
+    phone: studentObj.phone || '',
+    address: studentObj.address || '',
+    courses,
+    courseDuration,
+    batch: matchedBatch
+      ? `${matchedBatch.batch_name || matchedBatch.course_name}${matchedBatch.timing ? ' • ' + matchedBatch.timing : ''}`
+      : courses.join(', ') || 'AI & Digital Marketing',
+    batchId: matchedBatch?.batch_id || '',
+    trainerName: matchedBatch?.trainer_name || '',
+    totalFee,
+    totalPaidFee,
+    pendingFee,
+    feesStatus,
+    feesInstallment: latestAdmission?.feesInstallment ?? studentObj.fee_installment ?? 0,
+    courseStartDate: latestAdmission?.startDate || studentObj.course_start_date || null,
+    courseEndDate: latestAdmission?.endDate || studentObj.course_end_date || null,
+    completedModules: Array.isArray(studentObj.completed_modules) ? studentObj.completed_modules : [],
+    certificates,
+    admissionsCount: admissions.length,
+    attendanceRate: typeof studentObj.attendanceRate === 'number' ? studentObj.attendanceRate : 94,
+    source: 'auth-db',
+  };
+}
+
+function formatExternalTecherUser(doc, batches = []) {
+  const techerObj = typeof doc.toObject === 'function' ? doc.toObject() : doc;
+  const name = String(techerObj.techer_name || '').trim();
+  const matchedBatches = (batches || []).filter(
+    (b) =>
+      b.trainer_name &&
+      name &&
+      String(b.trainer_name).trim().toLowerCase() === name.toLowerCase()
+  );
+
+  return {
+    id: techerObj._id,
+    instituteId: String(techerObj.techer_ID || '').trim().toUpperCase(),
+    name,
+    role: 'trainer',
+    specialization: techerObj.course_name || 'AI & Digital Marketing',
+    courseName: techerObj.course_name || 'AI & Digital Marketing',
+    batch:
+      matchedBatches.length > 0
+        ? matchedBatches.map((b) => `${b.batch_name} (${b.timing || ''})`).join(' • ')
+        : techerObj.course_name || 'AI & Digital Marketing',
+    phone: techerObj.phone || '',
+    email: techerObj.email || '',
+    address: techerObj.address || '',
+    isActive: techerObj.is_active !== false,
+    assignedBatches: matchedBatches.map((b) => ({
+      batchId: b.batch_id,
+      batchName: b.batch_name,
+      courseName: b.course_name,
+      timing: b.timing,
+    })),
+    source: 'auth-db',
+  };
+}
+
+async function findExternalStudentDoc(identifier) {
+  if (!authModels?.ExternalStudent) return null;
+  const regex = new RegExp(`^${escapeRegex(String(identifier || '').trim())}$`, 'i');
+  return authModels.ExternalStudent.findOne({
+    is_deleted: { $ne: true },
+    $or: [{ student_ID: regex }, { email: regex }],
+  }).lean();
+}
+
+async function findExternalTecherDoc(identifier) {
+  if (!authModels) return null;
+  const regex = new RegExp(`^${escapeRegex(String(identifier || '').trim())}$`, 'i');
+  const query = { $or: [{ techer_ID: regex }, { email: regex }] };
+  const fromSpace = await authModels.ExternalTecher.findOne(query).lean();
+  if (fromSpace) return fromSpace;
+  return authModels.ExternalTecherPlural.findOne(query).lean();
+}
+
+async function countExternalTechers() {
+  if (!authModels) return 0;
+  const [c1, c2] = await Promise.all([
+    authModels.ExternalTecher.countDocuments(),
+    authModels.ExternalTecherPlural.countDocuments(),
+  ]);
+  return c1 + c2;
+}
+
+// Default seeded Class Notes (kept empty so only real trainer-uploaded notes appear)
+const DEFAULT_NOTES = [];
+
+let memoryNotes = [];
 
 const liveRooms = {};
+
+function normId(val) {
+  return String(val || '').trim().toUpperCase();
+}
 
 // Helper to initialize a live room state in memory
 function getOrCreateLiveRoom(roomId) {
@@ -310,38 +311,126 @@ function getOrCreateLiveRoom(roomId) {
       trainerCameraOn: false,
       trainerMicOn: false,
       latestTrainerVideoFrame: null,
+      isScreenSharing: false,
+      latestScreenFrame: null,
       participants: [],
       pendingRequests: [],
       approvedStudents: {},
       rejectedStudents: {},
+      mutedStudents: {},
+      removedStudents: {},
       raisedHands: {},
-      liveStudentCount: 28,
-      messagesByStudent: {
-        'RW-STU-2026': [
-          {
-            id: 'demo-1',
-            studentId: 'RW-STU-2026',
-            studentName: 'Aarav Kumar',
-            sender: 'Aarav Kumar',
-            fromRole: 'student',
-            text: 'Sir, please repeat last point regarding Meta Advantage+ audience targeting.',
-            timestamp: '12:18 PM',
-          },
-          {
-            id: 'demo-2',
-            studentId: 'RW-STU-2026',
-            studentName: 'Aarav Kumar',
-            sender: 'Prof. Neha Sharma',
-            fromRole: 'trainer',
-            text: 'Sure Aarav! Advantage+ automatically tests combinations of creative and placement for lowest CPA.',
-            timestamp: '12:20 PM',
-          },
-        ],
-      },
+      liveStudentCount: 0,
+      messagesByStudent: {},
       whiteboardActions: [],
+      whiteboardSlide: null,
+      showGrid: true,
     };
   }
   return liveRooms[roomId];
+}
+
+function getLocalDateKey(offsetDays = 0) {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function addDaysToDateKey(dateKey, daysToAdd) {
+  const [y, m, d] = String(dateKey || getLocalDateKey(0)).split('-').map(Number);
+  const dt = new Date(y, (m || 1) - 1, d || 1);
+  dt.setDate(dt.getDate() + Number(daysToAdd || 0));
+  const yy = dt.getFullYear();
+  const mm = String(dt.getMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+function formatShortDateLabel(dateKey) {
+  if (!dateKey) return '';
+  const [y, m, d] = String(dateKey).split('-').map(Number);
+  if (!y || !m || !d) return dateKey;
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  return `${d} ${months[(m - 1) % 12]}`;
+}
+
+function normalizeDynamicSession(rawDoc, todayKey, tomorrowKey) {
+  const s = typeof rawDoc.toObject === 'function' ? rawDoc.toObject() : { ...rawDoc };
+  if (s.status === 'completed') return null;
+
+  const cleanTimeRange =
+    s.dailyTimeRange ||
+    String(s.timeSlot || '')
+      .replace(/^(Today|Tomorrow|Daily)\s*•\s*/i, '')
+      .trim() ||
+    '05:00 PM – 06:30 PM';
+  const startLabel = cleanTimeRange.split(/[–-]/)[0]?.trim() || cleanTimeRange;
+  const durDays = Number(s.durationDays) || 1;
+
+  if (s.startDate && s.endDate) {
+    if (todayKey > s.endDate && s.status !== 'live') {
+      return null; // Multi-day schedule period finished
+    }
+    if (todayKey >= s.startDate && todayKey <= s.endDate) {
+      s.dayCategory = 'today';
+      s.timeSlot = `Today • ${cleanTimeRange}`;
+      s.repeatsTomorrow = tomorrowKey <= s.endDate;
+      s.scheduleBadge =
+        durDays > 1
+          ? `Daily • ${durDays} Days (till ${formatShortDateLabel(s.endDate)})`
+          : 'Today';
+      s.countdownBadge =
+        s.status === 'live'
+          ? 'LIVE NOW'
+          : durDays > 1
+          ? `Daily • ${startLabel}`
+          : `Today • ${startLabel}`;
+    } else if (s.startDate === tomorrowKey) {
+      s.dayCategory = 'tomorrow';
+      s.timeSlot = `Tomorrow • ${cleanTimeRange}`;
+      s.repeatsTomorrow = true;
+      s.scheduleBadge =
+        durDays > 1
+          ? `Starts Tomorrow • ${durDays} Days`
+          : 'Tomorrow';
+      s.countdownBadge = `Tomorrow • ${startLabel}`;
+    } else if (s.startDate > tomorrowKey) {
+      s.dayCategory = 'tomorrow';
+      s.timeSlot = `${formatShortDateLabel(s.startDate)} • ${cleanTimeRange}`;
+      s.repeatsTomorrow = false;
+      s.scheduleBadge = `${durDays} Days from ${formatShortDateLabel(s.startDate)}`;
+      s.countdownBadge = `Starts ${formatShortDateLabel(s.startDate)}`;
+    }
+  } else {
+    s.repeatsTomorrow = durDays > 1 || s.dayCategory === 'tomorrow';
+  }
+
+  const room = liveRooms[s.sessionId];
+  if (room) {
+    const activeCount = (room.participants || []).filter((p) => p.online !== false && p.role !== 'trainer').length;
+    s.joinedCount = activeCount;
+  }
+
+  return s;
+}
+
+async function getActiveSessionsPayload() {
+  const rawList = isMongoConnected
+    ? await Session.find().sort({ createdAt: 1 }).lean()
+    : memorySessions;
+  const todayKey = getLocalDateKey(0);
+  const tomorrowKey = getLocalDateKey(1);
+
+  const active = rawList
+    .map((doc) => normalizeDynamicSession(doc, todayKey, tomorrowKey))
+    .filter(Boolean);
+
+  const liveSession = active.find((s) => s.status === 'live') || null;
+  const upcomingSessions = active.filter((s) => s.status === 'upcoming');
+  return { liveSession, upcomingSessions, allActive: active };
 }
 
 async function initStore() {
@@ -361,10 +450,11 @@ async function initStore() {
   }
 
   const mongoUri = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/rizeworld_institute';
+  const safeUri = mongoUri.replace(/:([^:@]+)@/, ':****@');
   try {
-    await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 2000 });
+    await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 10000 });
     isMongoConnected = true;
-    console.log('✅ Connected to MongoDB:', mongoUri);
+    console.log('✅ Connected to MongoDB:', safeUri);
 
     for (const u of memoryUsers) {
       await User.findOneAndUpdate(
@@ -382,16 +472,37 @@ async function initStore() {
       );
     }
 
-    for (const s of DEFAULT_SESSIONS) {
-      await Session.findOneAndUpdate({ sessionId: s.sessionId }, s, {
-        upsert: true,
-        new: true,
-      });
+    if (DEFAULT_SESSIONS.length > 0) {
+      for (const s of DEFAULT_SESSIONS) {
+        await Session.findOneAndUpdate({ sessionId: s.sessionId }, s, {
+          upsert: true,
+          new: true,
+        });
+      }
     }
-    console.log('✅ Seeded default Accounts & Class Sessions in MongoDB');
+
+    await Note.deleteMany({ noteId: { $in: ['NOTE-101', 'NOTE-102', 'NOTE-103'] } });
+    console.log('✅ Connected Accounts, Class Sessions & Clean Notes in MongoDB');
   } catch (err) {
     isMongoConnected = false;
-    console.log('ℹ️ MongoDB service not detected on 27017; running with seeded in-memory MongoDB model store.');
+    console.log('ℹ️ MongoDB connection failed (' + err.message + '); running with seeded in-memory MongoDB model store.');
+  }
+
+  const authMongoUri = process.env.AUTH_MONGO_URI;
+  if (authMongoUri) {
+    const safeAuthUri = authMongoUri.replace(/:([^:@]+)@/, ':****@');
+    try {
+      authModels = await initAuthModels(authMongoUri);
+      isAuthMongoConnected = true;
+      const [stuCount, trnCount] = await Promise.all([
+        authModels.ExternalStudent.countDocuments({ is_deleted: { $ne: true } }),
+        countExternalTechers(),
+      ]);
+      console.log(`✅ Connected to Auth MongoDB: ${safeAuthUri} (students: ${stuCount}, trainers: ${trnCount})`);
+    } catch (err) {
+      isAuthMongoConnected = false;
+      console.error('❌ Auth MongoDB connection failed:', err.message);
+    }
   }
 }
 
@@ -401,6 +512,7 @@ app.get('/api/health', (req, res) => {
     status: 'ok',
     institute: 'RizeWorld Institute of AI & Digital Marketing',
     dbMode: isMongoConnected ? 'mongodb' : 'in-memory-fallback',
+    authDbMode: isAuthMongoConnected ? 'mongodb' : 'disconnected',
   });
 });
 
@@ -606,8 +718,130 @@ app.post('/api/auth/login', async (req, res) => {
       });
     }
 
-    const normalizedId = String(instituteId).trim().toUpperCase();
+    const rawId = String(instituteId).trim();
+    const normalizedId = rawId.toUpperCase();
 
+    // 1. Primary authentication against second Auth MongoDB (Student + Techer models)
+    if (isAuthMongoConnected && authModels) {
+      const batches = await authModels.ExternalBatch.find().lean().catch(() => []);
+
+      if (!role || role === 'student') {
+        const studentDoc = await findExternalStudentDoc(rawId);
+        if (studentDoc) {
+          const isMatch = await verifyPasswordFlexible(
+            password,
+            studentDoc.student_password,
+            studentDoc.plain_password
+          );
+          if (!isMatch) {
+            return res.status(401).json({
+              success: false,
+              message: 'Incorrect student password. Please try again.',
+            });
+          }
+
+          const formattedUser = formatExternalStudentUser(studentDoc, batches);
+          const token = jwt.sign(
+            {
+              id: formattedUser.id,
+              instituteId: formattedUser.instituteId,
+              role: 'student',
+              name: formattedUser.name,
+            },
+            JWT_SECRET,
+            { expiresIn: '24h' }
+          );
+
+          return res.json({
+            success: true,
+            message: `Welcome back, ${formattedUser.name}!`,
+            token,
+            user: formattedUser,
+          });
+        }
+
+        if (role === 'student') {
+          // Check if ID actually belongs to a trainer in second DB so we show a helpful role message
+          const maybeTrainer = await findExternalTecherDoc(rawId);
+          if (maybeTrainer) {
+            return res.status(403).json({
+              success: false,
+              message: `ID "${normalizedId}" is registered as a TRAINER, not a STUDENT. Please switch the role tab above.`,
+            });
+          }
+          return res.status(401).json({
+            success: false,
+            message: `No student found with ID "${normalizedId}". Check your Student ID.`,
+          });
+        }
+      }
+
+      if (!role || role === 'trainer') {
+        const techerDoc = await findExternalTecherDoc(rawId);
+        if (techerDoc) {
+          if (techerDoc.is_active === false) {
+            return res.status(403).json({
+              success: false,
+              message: 'This trainer account is deactivated. Please contact RizeWorld admin.',
+            });
+          }
+
+          const storedPassword =
+            techerDoc.password || techerDoc.techer_password || techerDoc.passwordHash || null;
+          let isMatch = false;
+          if (storedPassword || techerDoc.plain_password) {
+            isMatch = await verifyPasswordFlexible(
+              password,
+              storedPassword,
+              techerDoc.plain_password
+            );
+          } else {
+            // Fallback only if both password and plain_password are empty on a legacy record
+            const pwd = String(password).trim();
+            isMatch =
+              (techerDoc.phone && pwd === String(techerDoc.phone).trim()) ||
+              pwd.toUpperCase() === String(techerDoc.techer_ID || '').trim().toUpperCase();
+          }
+
+          if (!isMatch) {
+            return res.status(401).json({
+              success: false,
+              message: 'Incorrect trainer password. Please try again.',
+            });
+          }
+
+          const formattedUser = formatExternalTecherUser(techerDoc, batches);
+          const token = jwt.sign(
+            {
+              id: formattedUser.id,
+              instituteId: formattedUser.instituteId,
+              role: 'trainer',
+              name: formattedUser.name,
+            },
+            JWT_SECRET,
+            { expiresIn: '24h' }
+          );
+
+          return res.json({
+            success: true,
+            message: `Welcome back, ${formattedUser.name}!`,
+            token,
+            user: formattedUser,
+          });
+        }
+
+        // If external Techer collection has trainers populated, enforce it strictly
+        const externalTecherCount = await countExternalTechers();
+        if (externalTecherCount > 0 && role === 'trainer') {
+          return res.status(401).json({
+            success: false,
+            message: `No trainer found with ID "${normalizedId}". Check your Trainer ID.`,
+          });
+        }
+      }
+    }
+
+    // 2. Classroom User / fallback lookup (only reached if Auth DB is offline or Techer collection has 0 trainers yet)
     let user = null;
     if (isMongoConnected) {
       user = await User.findOne({ instituteId: normalizedId });
@@ -615,7 +849,6 @@ app.post('/api/auth/login', async (req, res) => {
       user = memoryUsers.find((u) => u.instituteId.toUpperCase() === normalizedId);
     }
 
-    // Safety fallback: Check DEFAULT_ACCOUNTS directly if not found in memory
     if (!user) {
       const defaultAcc = DEFAULT_ACCOUNTS.find((a) => a.instituteId.toUpperCase() === normalizedId);
       if (defaultAcc) {
@@ -690,18 +923,121 @@ app.post('/api/auth/login', async (req, res) => {
   }
 });
 
-// GET /api/sessions - Get current running live session and upcoming sessions
-app.get('/api/sessions', async (req, res) => {
+// GET /api/auth/me - Fetch fresh Student or Trainer profile from second Auth MongoDB
+app.get('/api/auth/me', async (req, res) => {
   try {
-    let allSessions = [];
-    if (isMongoConnected) {
-      allSessions = await Session.find().sort({ createdAt: 1 });
-    } else {
-      allSessions = memorySessions;
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!token) {
+      return res.status(401).json({ success: false, message: 'Authorization token missing.' });
     }
 
-    const liveSession = allSessions.find((s) => s.status === 'live') || null;
-    const upcomingSessions = allSessions.filter((s) => s.status === 'upcoming');
+    const decoded = jwt.verify(token, JWT_SECRET);
+    const id = decoded.instituteId;
+    const role = decoded.role;
+
+    if (isAuthMongoConnected && authModels) {
+      const batches = await authModels.ExternalBatch.find().lean().catch(() => []);
+      if (role === 'student') {
+        const studentDoc = await findExternalStudentDoc(id);
+        if (studentDoc) {
+          return res.json({ success: true, user: formatExternalStudentUser(studentDoc, batches) });
+        }
+      } else if (role === 'trainer') {
+        const techerDoc = await findExternalTecherDoc(id);
+        if (techerDoc && techerDoc.is_active !== false) {
+          return res.json({ success: true, user: formatExternalTecherUser(techerDoc, batches) });
+        }
+      }
+    }
+
+    if (isMongoConnected) {
+      const user = await User.findOne({ instituteId: String(id || '').toUpperCase() }).lean();
+      if (user) {
+        return res.json({
+          success: true,
+          user: {
+            instituteId: user.instituteId,
+            name: user.name,
+            role: user.role,
+            batch: user.batch,
+            specialization: user.specialization,
+            attendanceRate: user.attendanceRate,
+          },
+        });
+      }
+    }
+
+    return res.status(404).json({ success: false, message: 'User profile not found.' });
+  } catch (err) {
+    return res.status(401).json({ success: false, message: 'Invalid or expired session token.' });
+  }
+});
+
+// GET /api/students - Non-secret active student roster from second Auth MongoDB
+app.get('/api/students', async (req, res) => {
+  try {
+    if (!isAuthMongoConnected || !authModels) {
+      return res.json({ success: true, students: [] });
+    }
+    const [docs, batches] = await Promise.all([
+      authModels.ExternalStudent.find({ is_deleted: { $ne: true } }).lean(),
+      authModels.ExternalBatch.find().lean().catch(() => []),
+    ]);
+    return res.json({
+      success: true,
+      students: docs.map((d) => formatExternalStudentUser(d, batches)),
+    });
+  } catch (err) {
+    console.error('Fetch students error:', err);
+    return res.status(500).json({ success: false, message: 'Failed to load students.' });
+  }
+});
+
+// GET /api/trainers - Active faculty roster from second Auth MongoDB ("Techer " / "techers"), with User fallback when empty
+app.get('/api/trainers', async (req, res) => {
+  try {
+    if (isAuthMongoConnected && authModels) {
+      const [docs1, docs2, batches] = await Promise.all([
+        authModels.ExternalTecher.find({ is_active: { $ne: false } }).lean(),
+        authModels.ExternalTecherPlural.find({ is_active: { $ne: false } }).lean(),
+        authModels.ExternalBatch.find().lean().catch(() => []),
+      ]);
+      const merged = [...docs1, ...docs2];
+      if (merged.length > 0) {
+        return res.json({
+          success: true,
+          trainers: merged.map((d) => formatExternalTecherUser(d, batches)),
+        });
+      }
+    }
+
+    const fallbackUsers = isMongoConnected
+      ? await User.find({ role: 'trainer' }).lean()
+      : memoryUsers.filter((u) => u.role === 'trainer');
+    return res.json({
+      success: true,
+      trainers: fallbackUsers.map((u) => ({
+        instituteId: u.instituteId,
+        name: u.name,
+        role: 'trainer',
+        specialization: u.specialization || 'AI & Digital Marketing',
+        batch: u.batch || 'AI & Digital Marketing',
+        phone: '',
+        email: '',
+        address: '',
+      })),
+    });
+  } catch (err) {
+    console.error('Fetch trainers error:', err);
+    return res.status(500).json({ success: false, message: 'Failed to load trainers.' });
+  }
+});
+
+// GET /api/sessions - Get current running live session and active recurring upcoming sessions
+app.get('/api/sessions', async (req, res) => {
+  try {
+    const { liveSession, upcomingSessions } = await getActiveSessionsPayload();
 
     return res.json({
       success: true,
@@ -721,7 +1057,42 @@ app.get('/api/sessions', async (req, res) => {
 app.put('/api/sessions/:sessionId/reschedule', async (req, res) => {
   try {
     const { sessionId } = req.params;
-    const { timeSlot, dayCategory, countdownBadge, reason } = req.body;
+    const {
+      timeSlot,
+      dayCategory,
+      countdownBadge,
+      reason,
+      durationDays,
+      dailyStartTime,
+      dailyEndTime,
+      dailyTimeRange,
+    } = req.body;
+
+    const cleanRange =
+      dailyTimeRange ||
+      String(timeSlot || '')
+        .replace(/^(Today|Tomorrow|Daily)\s*•\s*/i, '')
+        .trim();
+
+    let dateUpdates = {};
+    if (durationDays || dayCategory) {
+      const existing = isMongoConnected
+        ? await Session.findOne({ sessionId }).lean()
+        : memorySessions.find((s) => s.sessionId === sessionId);
+      const nextDays = Math.max(1, Number(durationDays || existing?.durationDays || 30));
+      const baseStart =
+        dayCategory === 'tomorrow'
+          ? getLocalDateKey(1)
+          : dayCategory === 'today'
+          ? getLocalDateKey(0)
+          : existing?.startDate || getLocalDateKey(0);
+      dateUpdates = {
+        startDate: baseStart,
+        endDate: addDaysToDateKey(baseStart, nextDays - 1),
+        durationDays: nextDays,
+        isRecurring: nextDays > 1,
+      };
+    }
 
     let target = null;
     if (isMongoConnected) {
@@ -731,7 +1102,11 @@ app.put('/api/sessions/:sessionId/reschedule', async (req, res) => {
           ...(timeSlot && { timeSlot }),
           ...(dayCategory && { dayCategory }),
           ...(countdownBadge && { countdownBadge }),
+          ...(dailyStartTime && { dailyStartTime }),
+          ...(dailyEndTime && { dailyEndTime }),
+          ...(cleanRange && { dailyTimeRange: cleanRange }),
           ...(reason && { notice: reason }),
+          ...dateUpdates,
         },
         { new: true }
       );
@@ -741,7 +1116,11 @@ app.put('/api/sessions/:sessionId/reschedule', async (req, res) => {
         if (timeSlot) target.timeSlot = timeSlot;
         if (dayCategory) target.dayCategory = dayCategory;
         if (countdownBadge) target.countdownBadge = countdownBadge;
+        if (dailyStartTime) target.dailyStartTime = dailyStartTime;
+        if (dailyEndTime) target.dailyEndTime = dailyEndTime;
+        if (cleanRange) target.dailyTimeRange = cleanRange;
         if (reason) target.notice = reason;
+        Object.assign(target, dateUpdates);
       }
     }
 
@@ -749,17 +1128,19 @@ app.put('/api/sessions/:sessionId/reschedule', async (req, res) => {
       return res.status(404).json({ success: false, message: 'Session not found to reschedule' });
     }
 
-    const allSessions = isMongoConnected ? await Session.find().lean() : memorySessions;
+    const { liveSession, upcomingSessions } = await getActiveSessionsPayload();
+    const normalizedTarget =
+      normalizeDynamicSession(target, getLocalDateKey(0), getLocalDateKey(1)) || target;
     io.emit('sessions_updated', {
-      liveSession: allSessions.find((s) => s.status === 'live') || null,
-      upcomingSessions: allSessions.filter((s) => s.status === 'upcoming'),
-      updatedSession: target,
+      liveSession,
+      upcomingSessions,
+      updatedSession: normalizedTarget,
     });
 
     return res.json({
       success: true,
-      message: `Class timing updated to ${target.timeSlot}`,
-      session: target,
+      message: `Class timing updated to ${normalizedTarget.timeSlot}`,
+      session: normalizedTarget,
     });
   } catch (err) {
     console.error('Reschedule error:', err);
@@ -767,27 +1148,121 @@ app.put('/api/sessions/:sessionId/reschedule', async (req, res) => {
   }
 });
 
+function resetLiveRoomOnEnd(sessionId) {
+  const rId = sessionId || 'SES-LIVE-101';
+  const targets = new Set([rId]);
+  if (rId !== 'SES-LIVE-101' && liveRooms['SES-LIVE-101']) {
+    targets.add('SES-LIVE-101');
+  }
+  targets.forEach((id) => {
+    const room = liveRooms[id];
+    if (!room) return;
+    room.approvedStudents = {};
+    room.rejectedStudents = {};
+    room.mutedStudents = {};
+    room.removedStudents = {};
+    room.pendingRequests = [];
+    room.participants = [];
+    room.raisedHands = {};
+    room.isScreenSharing = false;
+    room.latestScreenFrame = null;
+    room.screenPresenterId = '';
+    room.screenPresenterName = '';
+    room.screenPresenterRole = '';
+    room.trainerCameraOn = false;
+    room.latestTrainerVideoFrame = null;
+    room.mode = 'video';
+    room.liveStudentCount = 0;
+    broadcastPendingRequests(id);
+    io.to(id).emit('class_ended', {
+      roomId: id,
+      message: 'The trainer has ended this live class.',
+    });
+  });
+}
+
 // POST /api/sessions/:sessionId/toggle-live
+// Persistent schedule behavior: stopping broadcast returns scheduled classes to 'upcoming'
+// so trainers can enter & exit unlimited times and recurring daily schedules never vanish!
 app.post('/api/sessions/:sessionId/toggle-live', async (req, res) => {
   try {
     const { sessionId } = req.params;
-    const { startLive } = req.body;
+    const {
+      startLive,
+      title,
+      trainerId,
+      trainerName,
+      trainerAvatar,
+      batch,
+      domain,
+      dayCategory,
+      timeSlot,
+      roomCode,
+      avatar,
+    } = req.body || {};
 
     let target = null;
     if (isMongoConnected) {
+      if (startLive) {
+        // Return any other currently-live scheduled class back to 'upcoming' (not 'completed'!)
+        await Session.updateMany(
+          { sessionId: { $ne: sessionId }, status: 'live' },
+          { status: 'upcoming', countdownBadge: 'Scheduled', startedAgo: '' }
+        );
+      }
       target = await Session.findOne({ sessionId });
       if (target) {
-        target.status = startLive ? 'live' : 'completed';
-        target.countdownBadge = startLive ? 'LIVE NOW' : 'Completed';
-        target.startedAgo = startLive ? 'Just started' : 'Ended';
-        await target.save();
+        if (startLive) {
+          target.status = 'live';
+          target.countdownBadge = 'LIVE NOW';
+          target.startedAgo = 'Live Now';
+          await target.save();
+        } else if (sessionId === 'SES-LIVE-101' && !target.startDate) {
+          await Session.deleteOne({ sessionId });
+        } else {
+          // Keep scheduled class alive in timetable so trainer can re-enter anytime & daily repeat continues!
+          target.status = 'upcoming';
+          target.countdownBadge = 'Scheduled';
+          target.startedAgo = '';
+          await target.save();
+        }
+      } else if (startLive) {
+        const todayKey = getLocalDateKey(0);
+        target = await Session.create({
+          sessionId,
+          title: title || 'Live Class Session',
+          trainerId: trainerId || 'TR-101',
+          trainerName: trainerName || 'Faculty Mentor',
+          trainerAvatar: trainerAvatar || '/assets/trainer_avatar.jpg',
+          batch: batch || 'AI & Digital Marketing',
+          domain: domain || 'Marketing',
+          status: 'live',
+          dayCategory: dayCategory || 'today',
+          timeSlot: timeSlot || 'Today • Live Now',
+          countdownBadge: 'LIVE NOW',
+          startedAgo: 'Live Now',
+          joinedCount: 0,
+          roomCode: roomCode || 'RW-LIVE-101',
+          avatar: avatar || trainerAvatar || '/assets/trainer_avatar.jpg',
+          startDate: sessionId === 'SES-LIVE-101' ? '' : todayKey,
+          endDate: sessionId === 'SES-LIVE-101' ? '' : todayKey,
+          durationDays: 1,
+          isRecurring: false,
+        });
       }
     } else {
+      if (startLive) {
+        memorySessions.forEach((s) => {
+          if (s.sessionId !== sessionId && s.status === 'live') {
+            s.status = 'upcoming';
+            s.countdownBadge = 'Scheduled';
+          }
+        });
+      }
       target = memorySessions.find((s) => s.sessionId === sessionId);
       if (target) {
-        target.status = startLive ? 'live' : 'completed';
-        target.countdownBadge = startLive ? 'LIVE NOW' : 'Completed';
-        target.startedAgo = startLive ? 'Just started' : 'Ended';
+        target.status = startLive ? 'live' : 'upcoming';
+        target.countdownBadge = startLive ? 'LIVE NOW' : 'Scheduled';
       }
     }
 
@@ -795,10 +1270,23 @@ app.post('/api/sessions/:sessionId/toggle-live', async (req, res) => {
       return res.status(404).json({ success: false, message: 'Session not found' });
     }
 
+    if (!startLive) {
+      resetLiveRoomOnEnd(sessionId);
+    }
+
+    const { liveSession, upcomingSessions } = await getActiveSessionsPayload();
+    const normalizedTarget =
+      normalizeDynamicSession(target, getLocalDateKey(0), getLocalDateKey(1)) || target;
+    io.emit('sessions_updated', {
+      liveSession,
+      upcomingSessions,
+      updatedSession: normalizedTarget,
+    });
+
     return res.json({
       success: true,
-      message: startLive ? 'Broadcast started! Students can now join.' : 'Broadcast ended.',
-      session: target,
+      message: startLive ? 'Broadcast started! Students can now join.' : 'Live stream paused; class schedule remains active.',
+      session: normalizedTarget,
     });
   } catch (err) {
     console.error('Toggle live error:', err);
@@ -806,7 +1294,7 @@ app.post('/api/sessions/:sessionId/toggle-live', async (req, res) => {
   }
 });
 
-// POST /api/sessions/create
+// POST /api/sessions/create - Supports 1-day or multi-day daily recurring schedules
 app.post('/api/sessions/create', async (req, res) => {
   try {
     const {
@@ -816,26 +1304,50 @@ app.post('/api/sessions/create', async (req, res) => {
       trainerName,
       trainerAvatar,
       batch,
+      domain,
       timeSlot,
       dayCategory,
       countdownBadge,
       roomCode,
       avatar,
+      durationDays,
+      dailyStartTime,
+      dailyEndTime,
+      dailyTimeRange,
     } = req.body;
+
+    const repeatDays = Math.max(1, Math.min(365, Number(durationDays) || 30));
+    const startOffset = dayCategory === 'tomorrow' ? 1 : 0;
+    const startDate = getLocalDateKey(startOffset);
+    const endDate = addDaysToDateKey(startDate, repeatDays - 1);
+    const cleanRange =
+      dailyTimeRange ||
+      String(timeSlot || 'Today • 04:00 PM – 05:30 PM')
+        .replace(/^(Today|Tomorrow|Daily)\s*•\s*/i, '')
+        .trim();
+
     const newSession = {
-      sessionId: sessionId || `SES-UP-${Date.now().toString().slice(-4)}`,
-      title: title || 'New AI & Marketing Class',
-      trainerId: trainerId || 'RW-TRN-104',
-      trainerName: trainerName || 'Prof. Neha Sharma',
+      sessionId: sessionId || `SES-SCH-${Date.now()}`,
+      title: title || 'Live Institute Class',
+      trainerId: trainerId || 'TR-101',
+      trainerName: trainerName || 'Faculty Mentor',
       trainerAvatar: trainerAvatar || '/assets/trainer_avatar.jpg',
-      batch: batch || 'AI & Digital Marketing • Batch 2026-A1',
+      batch: batch || domain || 'AI & Digital Marketing',
+      domain: domain || 'Marketing',
       status: 'upcoming',
       dayCategory: dayCategory || 'today',
-      timeSlot: timeSlot || 'Today • 04:00 PM – 05:30 PM',
+      timeSlot: timeSlot || `${dayCategory === 'tomorrow' ? 'Tomorrow' : 'Today'} • ${cleanRange}`,
       countdownBadge: countdownBadge || (dayCategory === 'tomorrow' ? 'Tomorrow' : 'Scheduled'),
       joinedCount: 0,
       roomCode: roomCode || `RW-LIVE-${Math.floor(100 + Math.random() * 900)}`,
       avatar: avatar || trainerAvatar || '/assets/trainer_avatar.jpg',
+      startDate,
+      endDate,
+      durationDays: repeatDays,
+      dailyStartTime: dailyStartTime || '',
+      dailyEndTime: dailyEndTime || '',
+      dailyTimeRange: cleanRange,
+      isRecurring: repeatDays > 1,
     };
 
     if (isMongoConnected) {
@@ -844,21 +1356,113 @@ app.post('/api/sessions/create', async (req, res) => {
       memorySessions.unshift(newSession);
     }
 
-    const allSessions = isMongoConnected ? await Session.find().lean() : memorySessions;
+    const { liveSession, upcomingSessions } = await getActiveSessionsPayload();
+    const normalizedNew =
+      normalizeDynamicSession(newSession, getLocalDateKey(0), getLocalDateKey(1)) || newSession;
     io.emit('sessions_updated', {
-      liveSession: allSessions.find((s) => s.status === 'live') || null,
-      upcomingSessions: allSessions.filter((s) => s.status === 'upcoming'),
-      updatedSession: newSession,
+      liveSession,
+      upcomingSessions,
+      updatedSession: normalizedNew,
     });
 
     return res.json({
       success: true,
-      message: 'New session successfully scheduled and published to student timetables.',
-      session: newSession,
+      message:
+        repeatDays > 1
+          ? `Class scheduled daily for ${repeatDays} days (${startDate} to ${endDate}).`
+          : 'New session scheduled and published to student timetables.',
+      session: normalizedNew,
     });
   } catch (err) {
+    console.error('Create session error:', err);
     return res.status(500).json({ success: false, message: 'Failed to create new session' });
   }
+});
+
+// DELETE /api/sessions/:sessionId
+app.delete('/api/sessions/:sessionId', async (req, res) => {
+  try {
+    const { sessionId } = req.params;
+    if (isMongoConnected) {
+      await Session.deleteOne({ sessionId });
+    } else {
+      memorySessions = memorySessions.filter((s) => s.sessionId !== sessionId);
+    }
+
+    const { liveSession, upcomingSessions } = await getActiveSessionsPayload();
+    io.emit('sessions_updated', {
+      liveSession,
+      upcomingSessions,
+    });
+
+    return res.json({ success: true, message: 'Scheduled session removed.' });
+  } catch (err) {
+    console.error('Delete session error:', err);
+    return res.status(500).json({ success: false, message: 'Failed to delete session' });
+  }
+});
+
+// POST /api/sessions/:sessionId/mode - Guaranteed HTTP mode switch (video | whiteboard | screen)
+app.post('/api/sessions/:sessionId/mode', (req, res) => {
+  const { sessionId } = req.params;
+  const { mode } = req.body || {};
+  if (!mode) return res.status(400).json({ success: false, message: 'Mode is required' });
+  const room = getOrCreateLiveRoom(sessionId);
+  room.mode = mode;
+  io.to(sessionId).emit('mode_switched', { mode });
+  return res.json({ success: true, mode });
+});
+
+function findActiveScreenRoom(sessionId) {
+  const direct = getOrCreateLiveRoom(sessionId);
+  if (direct.isScreenSharing && direct.latestScreenFrame) {
+    return direct;
+  }
+  for (const key of Object.keys(liveRooms)) {
+    const r = liveRooms[key];
+    if (r && r.isScreenSharing && r.latestScreenFrame) {
+      return r;
+    }
+  }
+  return direct;
+}
+
+// GET /api/sessions/:sessionId/live-state - Real-time sync poll fallback for camera, mode, screen & whiteboard
+app.get('/api/sessions/:sessionId/live-state', (req, res) => {
+  const { sessionId } = req.params;
+  const room = getOrCreateLiveRoom(sessionId);
+  const screenRoom = findActiveScreenRoom(sessionId);
+  const sharing = !!(screenRoom.isScreenSharing && screenRoom.latestScreenFrame);
+  return res.json({
+    success: true,
+    mode: sharing && room.mode !== 'whiteboard' ? 'screen' : (room.mode || 'video'),
+    trainerCameraOn: !!room.trainerCameraOn,
+    trainerMicOn: !!room.trainerMicOn,
+    latestTrainerVideoFrame: room.latestTrainerVideoFrame || null,
+    isScreenSharing: sharing,
+    latestScreenFrame: sharing ? screenRoom.latestScreenFrame : null,
+    screenPresenterId: sharing ? (screenRoom.screenPresenterId || '') : '',
+    screenPresenterName: sharing ? (screenRoom.screenPresenterName || '') : '',
+    screenPresenterRole: sharing ? (screenRoom.screenPresenterRole || '') : '',
+    whiteboardActionsCount: (room.whiteboardActions || []).length,
+    whiteboardSlide: room.whiteboardSlide || null,
+    showGrid: room.showGrid !== false,
+    mutedStudents: Object.keys(room.mutedStudents || {}),
+    removedStudents: Object.keys(room.removedStudents || {}),
+    participantCount: (room.participants || []).filter((p) => p.online !== false).length,
+  });
+});
+
+// GET /api/sessions/:sessionId/whiteboard - Full whiteboard actions & slide state
+app.get('/api/sessions/:sessionId/whiteboard', (req, res) => {
+  const { sessionId } = req.params;
+  const room = getOrCreateLiveRoom(sessionId);
+  return res.json({
+    success: true,
+    actions: room.whiteboardActions || [],
+    slide: room.whiteboardSlide || null,
+    showGrid: room.showGrid !== false,
+  });
 });
 
 // POST /api/sessions/:sessionId/join - Student requests to join a running live class
@@ -1026,6 +1630,8 @@ function processJoinDecision(sessionId, studentId, approved) {
   if (approved) {
     room.approvedStudents[studentId] = true;
     delete room.rejectedStudents[studentId];
+    if (room.removedStudents) delete room.removedStudents[normId(studentId)];
+    if (room.mutedStudents) delete room.mutedStudents[normId(studentId)];
   } else {
     room.rejectedStudents[studentId] = true;
     delete room.approvedStudents[studentId];
@@ -1035,19 +1641,20 @@ function processJoinDecision(sessionId, studentId, approved) {
 
   const decisionPayload = {
     roomId: sessionId,
+    sessionId,
     studentId,
     approved: !!approved,
   };
   io.to(`${sessionId}_waiting_${studentId}`).emit('join_request_decision', decisionPayload);
   io.to(`student_${studentId}`).emit('join_request_decision', decisionPayload);
   if (approved) {
-    io.to(`${sessionId}_waiting_${studentId}`).emit('join_approved', { studentId, approved: true });
-    io.to(`student_${studentId}`).emit('join_approved', { studentId, approved: true });
-    io.emit('join_approved', { studentId, approved: true });
+    io.to(`${sessionId}_waiting_${studentId}`).emit('join_approved', { studentId, approved: true, sessionId, roomId: sessionId });
+    io.to(`student_${studentId}`).emit('join_approved', { studentId, approved: true, sessionId, roomId: sessionId });
+    io.emit('join_approved', { studentId, approved: true, sessionId, roomId: sessionId });
   } else {
-    io.to(`${sessionId}_waiting_${studentId}`).emit('join_rejected', { studentId, approved: false });
-    io.to(`student_${studentId}`).emit('join_rejected', { studentId, approved: false });
-    io.emit('join_rejected', { studentId, approved: false });
+    io.to(`${sessionId}_waiting_${studentId}`).emit('join_rejected', { studentId, approved: false, sessionId, roomId: sessionId });
+    io.to(`student_${studentId}`).emit('join_rejected', { studentId, approved: false, sessionId, roomId: sessionId });
+    io.emit('join_rejected', { studentId, approved: false, sessionId, roomId: sessionId });
   }
   return room;
 }
@@ -1075,6 +1682,130 @@ app.post('/api/sessions/:sessionId/join-requests/:studentId/decision', (req, res
     success: true,
     pendingRequests: room.pendingRequests,
   });
+});
+
+function muteStudentInRoom(sessionId, studentId) {
+  const rId = sessionId || 'SES-LIVE-101';
+  const sKey = normId(studentId);
+  if (!sKey) return;
+  const targets = new Set([rId]);
+  if (rId !== 'SES-LIVE-101' && liveRooms['SES-LIVE-101']) targets.add('SES-LIVE-101');
+  targets.forEach((id) => {
+    const room = getOrCreateLiveRoom(id);
+    if (!room.mutedStudents) room.mutedStudents = {};
+    room.mutedStudents[sKey] = true;
+    room.participants = (room.participants || []).map((p) =>
+      normId(p.instituteId) === sKey ? { ...p, isMicOn: false, mutedByTrainer: true } : p
+    );
+    io.to(`${id}_student_${studentId}`).emit('force_mute', { roomId: id, studentId });
+    io.to(`student_${studentId}`).emit('force_mute', { roomId: id, studentId });
+    io.to(id).emit('force_mute', { roomId: id, studentId });
+    io.to(id).emit('media_state', {
+      isMicOn: false,
+      senderId: studentId,
+      senderRole: 'student',
+    });
+    io.to(id).emit('room_state', {
+      participantCount: room.liveStudentCount || 1,
+      mode: room.mode,
+      participants: room.participants,
+      mutedStudents: Object.keys(room.mutedStudents),
+    });
+  });
+}
+
+function unmuteStudentInRoom(sessionId, studentId) {
+  const rId = sessionId || 'SES-LIVE-101';
+  const sKey = normId(studentId);
+  if (!sKey) return;
+  const targets = new Set([rId]);
+  if (rId !== 'SES-LIVE-101' && liveRooms['SES-LIVE-101']) targets.add('SES-LIVE-101');
+  targets.forEach((id) => {
+    const room = getOrCreateLiveRoom(id);
+    if (room.mutedStudents) delete room.mutedStudents[sKey];
+    room.participants = (room.participants || []).map((p) =>
+      normId(p.instituteId) === sKey ? { ...p, mutedByTrainer: false } : p
+    );
+    io.to(`${id}_student_${studentId}`).emit('force_unmute', { roomId: id, studentId });
+    io.to(`student_${studentId}`).emit('force_unmute', { roomId: id, studentId });
+    io.to(id).emit('force_unmute', { roomId: id, studentId });
+    io.to(id).emit('room_state', {
+      participantCount: room.liveStudentCount || 1,
+      mode: room.mode,
+      participants: room.participants,
+      mutedStudents: Object.keys(room.mutedStudents || {}),
+    });
+  });
+}
+
+function removeStudentFromRoom(sessionId, studentId) {
+  const rId = sessionId || 'SES-LIVE-101';
+  const sKey = normId(studentId);
+  if (!sKey) return;
+  const targets = new Set([rId]);
+  if (rId !== 'SES-LIVE-101' && liveRooms['SES-LIVE-101']) {
+    targets.add('SES-LIVE-101');
+  }
+  targets.forEach((id) => {
+    const room = getOrCreateLiveRoom(id);
+    if (!room.removedStudents) room.removedStudents = {};
+    room.removedStudents[sKey] = true;
+    delete room.approvedStudents[studentId];
+    delete room.approvedStudents[sKey];
+    if (room.mutedStudents) delete room.mutedStudents[sKey];
+    room.pendingRequests = (room.pendingRequests || []).filter((r) => normId(r.instituteId) !== sKey);
+    const removedUser = (room.participants || []).find((p) => normId(p.instituteId) === sKey);
+    room.participants = (room.participants || []).filter((p) => normId(p.instituteId) !== sKey);
+    if (room.raisedHands && room.raisedHands[studentId]) {
+      delete room.raisedHands[studentId];
+      io.to(id).emit('raised_hands_updated', getRaisedHandsForSession(id));
+    }
+    const currentCount = room.participants.filter((p) => p.online !== false).length || 1;
+    room.liveStudentCount = currentCount;
+
+    const kickPayload = {
+      roomId: id,
+      studentId,
+      message: 'You have been removed from the live class by the trainer.',
+    };
+    io.to(`${id}_student_${studentId}`).emit('removed_from_class', kickPayload);
+    io.to(`student_${studentId}`).emit('removed_from_class', kickPayload);
+    io.to(id).emit('removed_from_class', kickPayload);
+    io.to(id).emit('room_state', {
+      participantCount: currentCount,
+      mode: room.mode,
+      participants: room.participants,
+      mutedStudents: Object.keys(room.mutedStudents || {}),
+    });
+    io.to(id).emit('user_left', {
+      name: removedUser?.name || 'Student',
+      role: 'student',
+      instituteId: studentId,
+      participantCount: currentCount,
+      participants: room.participants,
+    });
+  });
+}
+
+app.post('/api/sessions/:sessionId/mute-student', (req, res) => {
+  const { sessionId } = req.params;
+  const { studentId } = req.body || {};
+  muteStudentInRoom(sessionId, studentId);
+  return res.json({ success: true });
+});
+
+app.post('/api/sessions/:sessionId/unmute-student', (req, res) => {
+  const { sessionId } = req.params;
+  const { studentId } = req.body || {};
+  unmuteStudentInRoom(sessionId, studentId);
+  return res.json({ success: true });
+});
+
+app.post('/api/sessions/:sessionId/remove-student', (req, res) => {
+  const { sessionId } = req.params;
+  const { studentId } = req.body || {};
+  removeStudentFromRoom(sessionId, studentId);
+  return res.json({ success: true });
 });
 
 // Helper to collect raised-hand student queries across a room (or all active rooms)
@@ -1143,11 +1874,10 @@ app.get('/api/sessions/:sessionId/hand-raises', (req, res) => {
   return res.json({ success: true, raisedHands: getRaisedHandsForSession(sessionId) });
 });
 
-// POST /api/sessions/:sessionId/screen-frame - Receives frames directly from Android Native Foreground Service
-// even when RizeWorld app is minimized/closed to background and Trainer is using other apps!
+// POST /api/sessions/:sessionId/screen-frame - Receives frames directly from Android Native Foreground Service or Browser/File Share
 app.post('/api/sessions/:sessionId/screen-frame', (req, res) => {
   const { sessionId } = req.params;
-  const { active, frame } = req.body || {};
+  const { active, frame, presenterId, presenterName, presenterRole } = req.body || {};
   const room = getOrCreateLiveRoom(sessionId);
 
   room.isScreenSharing = !!active;
@@ -1155,9 +1885,42 @@ app.post('/api/sessions/:sessionId/screen-frame', (req, res) => {
 
   if (active && frame) {
     room.mode = 'screen';
-    io.to(sessionId).emit('screen_frame', { frame, active: true });
-  } else {
+    if (presenterId !== undefined) room.screenPresenterId = presenterId || '';
+    if (presenterName !== undefined) room.screenPresenterName = presenterName || '';
+    if (presenterRole !== undefined) room.screenPresenterRole = presenterRole || 'trainer';
+    const payload = {
+      frame,
+      active: true,
+      roomId: sessionId,
+      presenterId: room.screenPresenterId || '',
+      presenterName: room.screenPresenterName || '',
+      presenterRole: room.screenPresenterRole || 'trainer',
+    };
+    io.to(sessionId).emit('mode_switched', { mode: 'screen' });
+    io.to(sessionId).emit('screen_frame', payload);
+    if (sessionId !== 'SES-LIVE-101') {
+      io.to('SES-LIVE-101').emit('mode_switched', { mode: 'screen' });
+      io.to('SES-LIVE-101').emit('screen_frame', payload);
+    }
+  } else if (active === false) {
+    for (const key of Object.keys(liveRooms)) {
+      if (key === sessionId || liveRooms[key]?.isScreenSharing) {
+        liveRooms[key].isScreenSharing = false;
+        liveRooms[key].latestScreenFrame = null;
+        liveRooms[key].screenPresenterId = '';
+        liveRooms[key].screenPresenterName = '';
+        liveRooms[key].screenPresenterRole = '';
+        if (liveRooms[key].mode === 'screen') {
+          liveRooms[key].mode = 'video';
+        }
+      }
+    }
+    io.to(sessionId).emit('mode_switched', { mode: 'video' });
     io.to(sessionId).emit('screen_share_state', { active: false });
+    if (sessionId !== 'SES-LIVE-101') {
+      io.to('SES-LIVE-101').emit('mode_switched', { mode: 'video' });
+      io.to('SES-LIVE-101').emit('screen_share_state', { active: false });
+    }
   }
 
   return res.json({ success: true });
@@ -1166,11 +1929,15 @@ app.post('/api/sessions/:sessionId/screen-frame', (req, res) => {
 // GET /api/sessions/:sessionId/screen-frame - Poll fallback for latest background screen frame
 app.get('/api/sessions/:sessionId/screen-frame', (req, res) => {
   const { sessionId } = req.params;
-  const room = getOrCreateLiveRoom(sessionId);
+  const screenRoom = findActiveScreenRoom(sessionId);
+  const sharing = !!(screenRoom.isScreenSharing && screenRoom.latestScreenFrame);
   return res.json({
     success: true,
-    active: !!room.isScreenSharing,
-    frame: room.latestScreenFrame || null,
+    active: sharing,
+    frame: sharing ? screenRoom.latestScreenFrame : null,
+    presenterId: sharing ? (screenRoom.screenPresenterId || '') : '',
+    presenterName: sharing ? (screenRoom.screenPresenterName || '') : '',
+    presenterRole: sharing ? (screenRoom.screenPresenterRole || '') : '',
   });
 });
 
@@ -1194,9 +1961,6 @@ const handleGetNotes = async (req, res) => {
     let notes = [];
     if (isMongoConnected) {
       notes = await Note.find().sort({ createdAt: -1 });
-      if (!notes.length) {
-        notes = memoryNotes;
-      }
     } else {
       notes = memoryNotes;
     }
@@ -1205,7 +1969,7 @@ const handleGetNotes = async (req, res) => {
     const list = notes.map((n) => ({
       noteId: n.noteId,
       title: n.title,
-      description: n.description,
+      description: n.description || '',
       subject: n.subject,
       trainerName: n.trainerName,
       trainerId: n.trainerId,
@@ -1227,7 +1991,7 @@ const handleGetNotes = async (req, res) => {
 app.get('/api/notes', handleGetNotes);
 app.get('/api/notes/:sessionId', handleGetNotes);
 
-// POST /api/notes/upload - Trainer uploads a new note (File: PDF/Doc/Image/Text or written study notes)
+// POST /api/notes/upload - Trainer uploads a new note (PDF/Doc/Image/File)
 app.post('/api/notes/upload', async (req, res) => {
   try {
     const {
@@ -1242,21 +2006,22 @@ app.post('/api/notes/upload', async (req, res) => {
       fileData,
     } = req.body || {};
 
-    if (!title) {
-      return res.status(400).json({ success: false, message: 'Please provide a Note Title.' });
+    const resolvedTitle = String(title || fileName || '').trim();
+    if (!resolvedTitle) {
+      return res.status(400).json({ success: false, message: 'Please select a file or enter a Note Title.' });
     }
 
     const cleanFileName =
       fileName ||
-      `${title.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 35)}_Notes.txt`;
+      `${resolvedTitle.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 45)}.txt`;
 
     const newNote = {
-      noteId: `NOTE-${Date.now().toString().slice(-5)}`,
-      title: title.trim(),
-      description: (description || 'Uploaded by trainer for batch revision.').trim(),
-      subject: subject || 'AI & Digital Marketing',
-      trainerName: trainerName || 'Prof. Neha Sharma',
-      trainerId: trainerId || 'RW-TRN-104',
+      noteId: `NOTE-${Date.now().toString().slice(-6)}`,
+      title: resolvedTitle,
+      description: (description || '').trim(),
+      subject: subject || 'Study Material',
+      trainerName: trainerName || 'Faculty Mentor',
+      trainerId: trainerId || 'TR-101',
       fileName: cleanFileName,
       fileType: fileType || 'text/plain',
       fileSize: fileSize || '24 KB',
@@ -1317,6 +2082,7 @@ app.delete('/api/notes/:noteId', async (req, res) => {
       await Note.deleteOne({ noteId });
     } catch (e) { }
   }
+  io.emit('notes_updated', { deletedId: noteId });
   return res.json({ success: true, message: 'Note deleted' });
 });
 
@@ -1403,12 +2169,10 @@ io.on('connection', (socket) => {
       room.participants.push({ ...user, online: true, joinedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
     }
 
-    if (isNewParticipant && user.role === 'student') {
-      room.liveStudentCount = (room.liveStudentCount || 28) + 1;
-    }
-    const currentCount = room.liveStudentCount || Math.max(28, room.participants.length);
+    const currentCount = room.participants.filter((p) => p.online !== false).length || 1;
+    room.liveStudentCount = currentCount;
 
-    // Emit updated participant count & current media state to all in room
+    // Emit updated participant count & current media/whiteboard state to all in room
     io.to(roomId).emit('room_state', {
       participantCount: currentCount,
       mode: room.mode,
@@ -1418,6 +2182,11 @@ io.on('connection', (socket) => {
       latestTrainerVideoFrame: room.latestTrainerVideoFrame || null,
       isScreenSharing: !!room.isScreenSharing,
       latestScreenFrame: room.latestScreenFrame || null,
+      screenPresenterId: room.screenPresenterId || '',
+      screenPresenterName: room.screenPresenterName || '',
+      screenPresenterRole: room.screenPresenterRole || '',
+      whiteboardSlide: room.whiteboardSlide || null,
+      showGrid: room.showGrid !== false,
     });
 
     // Broadcast user_joined notification to everyone in the room
@@ -1506,6 +2275,21 @@ io.on('connection', (socket) => {
     const rId = roomId || 'SES-LIVE-101';
     console.log(`📢 [Trainer Decision] Student ${studentId} -> ${approved ? 'APPROVED' : 'REJECTED'}`);
     processJoinDecision(rId, studentId, approved);
+  });
+
+  socket.on('trainer_mute_student', ({ roomId, studentId }) => {
+    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+    muteStudentInRoom(rId, studentId);
+  });
+
+  socket.on('trainer_unmute_student', ({ roomId, studentId }) => {
+    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+    unmuteStudentInRoom(rId, studentId);
+  });
+
+  socket.on('trainer_remove_student', ({ roomId, studentId }) => {
+    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+    removeStudentFromRoom(rId, studentId);
   });
 
   // Student sends question in "Ask Trainer"
@@ -1614,42 +2398,76 @@ io.on('connection', (socket) => {
 
   // Trainer switches Main Area Mode (Shared Screen, Whiteboard, or Camera Video)
   socket.on('switch_mode', ({ roomId, mode }) => {
-    if (!socket.user || socket.user.role !== 'trainer') return;
-    const room = getOrCreateLiveRoom(roomId);
+    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+    if (!mode) return;
+    const room = getOrCreateLiveRoom(rId);
     room.mode = mode;
-    io.to(roomId).emit('mode_switched', { mode });
+    io.to(rId).emit('mode_switched', { mode });
   });
 
-  // Real-time Cross-App Screen Share Frame Relay (from Android MediaProjection or DisplayMedia)
-  socket.on('screen_frame', ({ roomId, frame }) => {
-    const room = getOrCreateLiveRoom(roomId);
+  // Real-time Cross-App Screen Share Frame Relay (from Android MediaProjection or DisplayMedia — Trainer or Student)
+  socket.on('screen_frame', ({ roomId, frame, presenterId, presenterName, presenterRole }) => {
+    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+    const room = getOrCreateLiveRoom(rId);
     room.isScreenSharing = true;
     room.latestScreenFrame = frame;
-    socket.to(roomId).emit('screen_frame', { frame, active: true });
+    room.screenPresenterId = presenterId || (socket.user && socket.user.instituteId) || '';
+    room.screenPresenterName = presenterName || (socket.user && socket.user.name) || 'Presenter';
+    room.screenPresenterRole = presenterRole || (socket.user && socket.user.role) || 'trainer';
+    if (room.mode !== 'screen') {
+      room.mode = 'screen';
+      io.to(rId).emit('mode_switched', { mode: 'screen' });
+    }
+    socket.to(rId).emit('screen_frame', {
+      frame,
+      active: true,
+      presenterId: room.screenPresenterId,
+      presenterName: room.screenPresenterName,
+      presenterRole: room.screenPresenterRole,
+    });
   });
 
   // Screen Share Status Toggle
-  socket.on('screen_share_state', ({ roomId, active }) => {
-    const room = getOrCreateLiveRoom(roomId);
+  socket.on('screen_share_state', ({ roomId, active, presenterId, presenterName, presenterRole }) => {
+    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+    const room = getOrCreateLiveRoom(rId);
     room.isScreenSharing = !!active;
     if (!active) {
       room.latestScreenFrame = null;
-      if (room.mode === 'screen') room.mode = 'video';
+      room.screenPresenterId = '';
+      room.screenPresenterName = '';
+      room.screenPresenterRole = '';
+      if (room.mode === 'screen') {
+        room.mode = 'video';
+        io.to(rId).emit('mode_switched', { mode: 'video' });
+      }
+    } else {
+      room.mode = 'screen';
+      room.screenPresenterId = presenterId || (socket.user && socket.user.instituteId) || '';
+      room.screenPresenterName = presenterName || (socket.user && socket.user.name) || 'Presenter';
+      room.screenPresenterRole = presenterRole || (socket.user && socket.user.role) || 'trainer';
+      io.to(rId).emit('mode_switched', { mode: 'screen' });
     }
-    socket.to(roomId).emit('screen_share_state', { active });
+    socket.to(rId).emit('screen_share_state', {
+      active: !!active,
+      presenterId: room.screenPresenterId,
+      presenterName: room.screenPresenterName,
+      presenterRole: room.screenPresenterRole,
+    });
   });
 
   // Real-time Camera Video Call Frame Relay (Supports Trainer AND Multiple Students!)
   socket.on('video_frame', ({ roomId, frame, senderId, senderRole, senderName }) => {
+    const rId = roomId || socket.roomId || 'SES-LIVE-101';
     const rRole = senderRole || (socket.user && socket.user.role) || 'student';
     if (rRole === 'trainer' && frame) {
-      const room = getOrCreateLiveRoom(roomId);
+      const room = getOrCreateLiveRoom(rId);
       room.trainerCameraOn = true;
       room.latestTrainerVideoFrame = frame;
     }
-    socket.to(roomId).emit('video_frame', {
+    socket.to(rId).emit('video_frame', {
       frame,
-      senderId: senderId || (socket.user && socket.user.instituteId) || 'RW-STU-2026',
+      senderId: senderId || (socket.user && socket.user.instituteId) || 'RW-STU',
       senderRole: rRole,
       senderName: senderName || (socket.user && socket.user.name) || 'Student',
     });
@@ -1657,76 +2475,122 @@ io.on('connection', (socket) => {
 
   // Camera / Mic State Sync (Supports Trainer AND Multiple Students!)
   socket.on('media_state', ({ roomId, isMicOn, isCameraOn, senderId, senderRole, senderName }) => {
+    const rId = roomId || socket.roomId || 'SES-LIVE-101';
     const rRole = senderRole || (socket.user && socket.user.role) || 'student';
+    const room = getOrCreateLiveRoom(rId);
     if (rRole === 'trainer') {
-      const room = getOrCreateLiveRoom(roomId);
       if (typeof isMicOn === 'boolean') room.trainerMicOn = isMicOn;
       if (typeof isCameraOn === 'boolean') {
         room.trainerCameraOn = isCameraOn;
         if (!isCameraOn) room.latestTrainerVideoFrame = null;
       }
     }
-    socket.to(roomId).emit('media_state', {
+    socket.to(rId).emit('media_state', {
       isMicOn,
       isCameraOn,
-      senderId: senderId || (socket.user && socket.user.instituteId) || 'RW-STU-2026',
+      senderId: senderId || (socket.user && socket.user.instituteId) || 'RW-STU',
       senderRole: rRole,
       senderName: senderName || (socket.user && socket.user.name) || 'Student',
     });
   });
 
-  // Real-time Microphone Audio Stream Relay
+  // Real-time Microphone Audio Stream Relay (Legacy WAV/WebM chunks + Ultra-low-latency PCM)
+  // Drops any audio from trainer-muted students at the server so NOBODY in class can hear them!
   socket.on('audio_chunk', ({ roomId, audio, senderId }) => {
-    socket.to(roomId).emit('audio_chunk', { audio, senderId });
+    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+    const room = liveRooms[rId];
+    const sKey = normId(senderId || socket.user?.instituteId);
+    if (room && sKey && room.mutedStudents && room.mutedStudents[sKey]) {
+      return;
+    }
+    socket.to(rId).emit('audio_chunk', { audio, senderId });
+  });
+
+  socket.on('pcm_audio', ({ roomId, pcm, sr, senderId }) => {
+    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+    const room = liveRooms[rId];
+    const sKey = normId(senderId || socket.user?.instituteId);
+    if (room && sKey && room.mutedStudents && room.mutedStudents[sKey]) {
+      return;
+    }
+    if (pcm) {
+      socket.to(rId).emit('pcm_audio', { pcm, sr, senderId });
+    }
   });
 
   // Whiteboard drawing / shape event (synced to all students)
   socket.on('whiteboard_action', ({ roomId, action }) => {
-    const room = liveRooms[roomId];
-    if (room) {
+    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+    const room = getOrCreateLiveRoom(rId);
+    if (action) {
       room.whiteboardActions.push(action);
-      socket.to(roomId).emit('whiteboard_action', action);
+      if (room.mode !== 'whiteboard') {
+        room.mode = 'whiteboard';
+        io.to(rId).emit('mode_switched', { mode: 'whiteboard' });
+      }
+      socket.to(rId).emit('whiteboard_action', action);
     }
+  });
+
+  // Whiteboard slide background image sync
+  socket.on('whiteboard_slide', ({ roomId, slide }) => {
+    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+    const room = getOrCreateLiveRoom(rId);
+    room.whiteboardSlide = slide || null;
+    if (slide && room.mode !== 'whiteboard') {
+      room.mode = 'whiteboard';
+      io.to(rId).emit('mode_switched', { mode: 'whiteboard' });
+    }
+    socket.to(rId).emit('whiteboard_slide', { slide: room.whiteboardSlide });
   });
 
   // Whiteboard undo last stroke or action
   socket.on('whiteboard_undo', ({ roomId, strokeId, count }) => {
-    const room = liveRooms[roomId];
-    if (room) {
-      if (strokeId) {
-        room.whiteboardActions = room.whiteboardActions.filter((a) => a.strokeId !== strokeId);
-      } else {
-        const removeCount = Math.max(1, Number(count) || 1);
-        for (let i = 0; i < removeCount && room.whiteboardActions.length > 0; i += 1) {
-          room.whiteboardActions.pop();
-        }
+    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+    const room = getOrCreateLiveRoom(rId);
+    if (strokeId) {
+      room.whiteboardActions = room.whiteboardActions.filter((a) => a.strokeId !== strokeId);
+    } else {
+      const removeCount = Math.max(1, Number(count) || 1);
+      for (let i = 0; i < removeCount && room.whiteboardActions.length > 0; i += 1) {
+        room.whiteboardActions.pop();
       }
-      socket.to(roomId).emit('whiteboard_history', room.whiteboardActions);
     }
+    socket.to(rId).emit('whiteboard_history', room.whiteboardActions);
   });
 
-  // Legacy line event support
-  socket.on('whiteboard_draw', ({ roomId, line }) => {
-    const room = liveRooms[roomId];
-    if (room) {
-      const action = { type: 'freehand', ...line };
-      room.whiteboardActions.push(action);
-      socket.to(roomId).emit('whiteboard_action', action);
+  // Legacy line event support (both whiteboard_draw and whiteboard_draw_line)
+  const handleLegacyLine = ({ roomId, line, x0, y0, x1, y1, color, size }) => {
+    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+    const room = getOrCreateLiveRoom(rId);
+    const action = line ? { tool: 'pen', ...line } : { tool: 'pen', x0, y0, x1, y1, color, size };
+    room.whiteboardActions.push(action);
+    if (room.mode !== 'whiteboard') {
+      room.mode = 'whiteboard';
+      io.to(rId).emit('mode_switched', { mode: 'whiteboard' });
     }
-  });
+    socket.to(rId).emit('whiteboard_action', action);
+  };
+  socket.on('whiteboard_draw', handleLegacyLine);
+  socket.on('whiteboard_draw_line', handleLegacyLine);
 
-  // Whiteboard clear
-  socket.on('whiteboard_clear', ({ roomId }) => {
-    const room = liveRooms[roomId];
-    if (room) {
-      room.whiteboardActions = [];
-      io.to(roomId).emit('whiteboard_cleared');
-    }
-  });
+  // Whiteboard clear (both whiteboard_clear and whiteboard_cleared)
+  const handleClearBoardEvent = ({ roomId } = {}) => {
+    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+    const room = getOrCreateLiveRoom(rId);
+    room.whiteboardActions = [];
+    room.whiteboardSlide = null;
+    io.to(rId).emit('whiteboard_cleared');
+  };
+  socket.on('whiteboard_clear', handleClearBoardEvent);
+  socket.on('whiteboard_cleared', handleClearBoardEvent);
 
   // Whiteboard grid toggle (synced to all students)
   socket.on('whiteboard_grid', ({ roomId, showGrid }) => {
-    socket.to(roomId).emit('whiteboard_grid', { showGrid });
+    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+    const room = getOrCreateLiveRoom(rId);
+    room.showGrid = showGrid !== false;
+    socket.to(rId).emit('whiteboard_grid', { showGrid: room.showGrid });
   });
 
   // Live Emoji Reaction Broadcast (Trainer & Students see sender name + emoji)
@@ -1754,14 +2618,34 @@ io.on('connection', (socket) => {
     updateAndBroadcastHandRaise(rId, sId, sName, !!handRaised);
   });
 
-  // End live class by trainer
-  socket.on('end_class', ({ roomId }) => {
-    if (!socket.user || socket.user.role !== 'trainer') return;
-    if (liveRooms[roomId]) {
-      liveRooms[roomId].raisedHands = {};
-      liveRooms[roomId].isScreenSharing = false;
+  // End live broadcast by trainer — keeps scheduled classes in timetable ('upcoming') so they NEVER auto-delete,
+  // while properly removing all connected students and resetting join approvals for the next session!
+  socket.on('end_class', async ({ roomId }) => {
+    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+    resetLiveRoomOnEnd(rId);
+    try {
+      if (isMongoConnected) {
+        await Session.deleteOne({ sessionId: 'SES-LIVE-101', startDate: '' });
+        await Session.updateMany(
+          { status: 'live' },
+          { status: 'upcoming', countdownBadge: 'Scheduled', startedAgo: '' }
+        );
+      } else {
+        memorySessions.forEach((s) => {
+          if (s.status === 'live') {
+            s.status = 'upcoming';
+            s.countdownBadge = 'Scheduled';
+          }
+        });
+      }
+      const { liveSession, upcomingSessions } = await getActiveSessionsPayload();
+      io.emit('sessions_updated', {
+        liveSession,
+        upcomingSessions,
+      });
+    } catch (e) {
+      console.error('End class DB sync error:', e.message);
     }
-    io.to(roomId).emit('class_ended', { message: 'Trainer has ended the live class session.' });
   });
 
   // Leave live class by student or trainer
@@ -1837,14 +2721,38 @@ function getLocalIp() {
 }
 
 const PORT = process.env.PORT || 5001;
+const HTTPS_PORT = process.env.HTTPS_PORT || 5443;
+const certKeyPath = path.join(__dirname, 'certs', 'server.key');
+const certCrtPath = path.join(__dirname, 'certs', 'server.crt');
+
 initStore().then(() => {
   server.listen(PORT, '0.0.0.0', () => {
     const localIp = getLocalIp();
     console.log(`🚀 RizeWorld MERN Live Classroom Server running on:`);
-    console.log(`   • Local:          http://localhost:${PORT}`);
+    console.log(`   • Local (HTTP):   http://localhost:${PORT}`);
     console.log(`   • PC Web Portal:  http://${localIp}:${PORT}/pc/`);
     console.log(`   • Direct PC EXE:  http://${localIp}:${PORT}/RizeWorldLiveClass.exe`);
     console.log(`   • Download Page:  http://${localIp}:${PORT}/download`);
     console.log(`   • Direct APK URL: http://${localIp}:${PORT}/RizeWorldLiveClass.apk`);
+
+    if (fs.existsSync(certKeyPath) && fs.existsSync(certCrtPath)) {
+      try {
+        const httpsServer = https.createServer(
+          {
+            key: fs.readFileSync(certKeyPath),
+            cert: fs.readFileSync(certCrtPath),
+          },
+          app
+        );
+        io.attach(httpsServer);
+        httpsServer.listen(HTTPS_PORT, '0.0.0.0', () => {
+          console.log(`🔒 HTTPS Secure Portal running on:`);
+          console.log(`   • Secure Web/PC:  https://${localIp}:${HTTPS_PORT}/pc/`);
+          console.log(`   • Secure Local:   https://localhost:${HTTPS_PORT}/pc/`);
+        });
+      } catch (tlsErr) {
+        console.warn('⚠️ HTTPS server startup skipped:', tlsErr.message);
+      }
+    }
   });
 });

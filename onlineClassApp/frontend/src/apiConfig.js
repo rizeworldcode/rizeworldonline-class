@@ -1,8 +1,8 @@
 // Smart Backend Host Resolution for Physical Android Phone (LAN IP), Android Emulator (10.0.2.2), and Desktop Web
-const CURRENT_MACHINE_IP = '192.168.31.223';
+const CURRENT_MACHINE_IP = '192.168.31.19';
 const LAN_HOST = `http://${CURRENT_MACHINE_IP}:5001`;
-const LAN_HOST_ALT = 'http://192.168.31.227:5001';
-const LAN_HOST_ALT2 = 'http://192.168.31.224:5001';
+const LAN_HOST_ALT = 'http://192.168.31.17:5001';
+const LAN_HOST_ALT2 = 'http://192.168.31.223:5001';
 const EMULATOR_HOST = 'http://10.0.2.2:5001';
 const LOCAL_HOST = 'http://localhost:5001';
 

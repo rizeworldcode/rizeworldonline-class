@@ -48,8 +48,11 @@ public class MainActivity extends Activity {
     private MediaProjectionManager projectionManager;
     private Handler mainHandler;
     private ValueCallback<Uri[]> filePathCallback;
-    private String pendingServerUrl = "http://192.168.31.23:5001";
+    private String pendingServerUrl = "http://192.168.31.19:5001";
     private String pendingRoomId = "SES-LIVE-101";
+    private String pendingPresenterId = "";
+    private String pendingPresenterName = "";
+    private String pendingPresenterRole = "trainer";
     private boolean autoMinimizeOnStart = true;
 
     @Override
@@ -336,6 +339,20 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void startSystemScreenShareWithUser(
+                final String serverUrl,
+                final String roomId,
+                final boolean goHome,
+                final String presenterId,
+                final String presenterName,
+                final String presenterRole) {
+            pendingPresenterId = presenterId != null ? presenterId : "";
+            pendingPresenterName = presenterName != null ? presenterName : "";
+            pendingPresenterRole = presenterRole != null ? presenterRole : "trainer";
+            startSystemScreenShareWithConfig(serverUrl, roomId, goHome);
+        }
+
+        @JavascriptInterface
         public void startSystemScreenShareWithConfig(final String serverUrl, final String roomId,
                 final boolean goHome) {
             mainHandler.post(new Runnable() {
@@ -348,24 +365,6 @@ public class MainActivity extends Activity {
                         pendingRoomId = roomId;
                     }
                     autoMinimizeOnStart = goHome;
-
-                    // Prompt for Overlay Permission if not granted yet so Floating Pen can appear
-                    // over other apps
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
-                            && !Settings.canDrawOverlays(MainActivity.this)) {
-                        try {
-                            Intent overlayIntent = new Intent(
-                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                    Uri.parse("package:" + getPackageName()));
-                            startActivityForResult(overlayIntent, REQ_OVERLAY_PERMISSION);
-                            Toast.makeText(
-                                    MainActivity.this,
-                                    "Step 1: Turn ON 'Allow display over other apps' for Floating Pen, then tap Back!",
-                                    Toast.LENGTH_LONG).show();
-                            return;
-                        } catch (Exception ignored) {
-                        }
-                    }
 
                     if (ScreenCaptureService.isRunning) {
                         notifyJsScreenShareState(true);
@@ -453,6 +452,11 @@ public class MainActivity extends Activity {
                 serviceIntent.putExtra("resultData", data);
                 serviceIntent.putExtra("serverUrl", pendingServerUrl);
                 serviceIntent.putExtra("roomId", pendingRoomId);
+                serviceIntent.putExtra("presenterId", pendingPresenterId);
+                serviceIntent.putExtra("presenterName", pendingPresenterName);
+                serviceIntent.putExtra("presenterRole", pendingPresenterRole);
+
+                notifyJsScreenShareState(true);
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     startForegroundService(serviceIntent);
