@@ -33,6 +33,7 @@ import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.Process;
 import android.provider.Settings;
 import android.util.Base64;
 import android.util.DisplayMetrics;
@@ -46,6 +47,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -53,8 +55,11 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 public class ScreenCaptureService extends Service {
     public static final String ACTION_START = "com.rizeworld.liveclass.ACTION_START_CAPTURE";
@@ -222,7 +227,13 @@ public class ScreenCaptureService extends Service {
         projectionManager = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
         windowManager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
         networkExecutor = Executors.newFixedThreadPool(2);
-        audioNetworkExecutor = Executors.newSingleThreadExecutor();
+        audioNetworkExecutor = new ThreadPoolExecutor(
+                1,
+                1,
+                0L,
+                TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<Runnable>(2),
+                new ThreadPoolExecutor.DiscardOldestPolicy());
     }
 
     @Override
@@ -668,7 +679,7 @@ public class ScreenCaptureService extends Service {
                         }
 
                         long now = System.currentTimeMillis();
-                        if (now - lastFrameTime < 260) {
+                        if (now - lastFrameTime < 220) {
                             return;
                         }
                         lastFrameTime = now;
@@ -691,7 +702,7 @@ public class ScreenCaptureService extends Service {
                         }
 
                         ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                        cropped.compress(Bitmap.CompressFormat.JPEG, 55, baos);
+                        cropped.compress(Bitmap.CompressFormat.JPEG, 50, baos);
                         cropped.recycle();
 
                         final String base64Jpeg = "data:image/jpeg;base64," +
@@ -818,7 +829,7 @@ public class ScreenCaptureService extends Service {
         if (networkExecutor == null || networkExecutor.isShutdown())
             return;
         long now = System.currentTimeMillis();
-        if (isUploadingFrame && (now - uploadStartTime < 4500))
+        if (isUploadingFrame && (now - uploadStartTime < 1200))
             return;
         isUploadingFrame = true;
         uploadStartTime = now;
@@ -859,11 +870,16 @@ public class ScreenCaptureService extends Service {
 
                             int code = conn.getResponseCode();
                             if (code >= 200 && code < 300) {
+                                try {
+                                    InputStream is = conn.getInputStream();
+                                    if (is != null) is.close();
+                                } catch (Exception ignored) {}
                                 serverUrl = h;
                                 if (!hasLoggedFirstUpload) {
                                     hasLoggedFirstUpload = true;
                                     android.util.Log.i("RizeScreenShare", "First screen frame uploaded OK to " + h);
                                 }
+                                conn = null; // Allow HTTP keep-alive socket reuse
                                 break;
                             }
                         } catch (Exception e) {
@@ -895,6 +911,7 @@ public class ScreenCaptureService extends Service {
                     .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
                     .addMatchingUsage(AudioAttributes.USAGE_GAME)
                     .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                    .excludeUid(Process.myUid())
                     .build();
 
             final int sampleRate = 16000;
@@ -925,7 +942,7 @@ public class ScreenCaptureService extends Service {
             audioCaptureThread = new Thread(new Runnable() {
                 @Override
                 public void run() {
-                    final int CHUNK_SIZE = 8000;
+                    final int CHUNK_SIZE = 3200; // ~100ms @ 16kHz 16-bit mono for low-latency live audio
                     byte[] chunkBuffer = new byte[CHUNK_SIZE];
 
                     while (isAudioCapturing && audioRecord != null) {
@@ -952,13 +969,8 @@ public class ScreenCaptureService extends Service {
                             }
 
                             if (maxAmp > 120) {
-                                byte[] wavHeader = createWavHeader(bytesRead, sampleRate, 1, 16);
-                                byte[] fullWav = new byte[wavHeader.length + bytesRead];
-                                System.arraycopy(wavHeader, 0, fullWav, 0, wavHeader.length);
-                                System.arraycopy(chunkBuffer, 0, fullWav, wavHeader.length, bytesRead);
-
-                                final String base64Wav = "data:audio/wav;base64," + Base64.encodeToString(fullWav, Base64.NO_WRAP);
-                                sendAudioChunkToServer(base64Wav);
+                                final String base64Pcm = Base64.encodeToString(chunkBuffer, 0, bytesRead, Base64.NO_WRAP);
+                                sendAudioChunkToServer(base64Pcm);
                             }
                         }
                     }
@@ -972,6 +984,12 @@ public class ScreenCaptureService extends Service {
 
     private void stopAudioCapture() {
         isAudioCapturing = false;
+        if (audioNetworkExecutor instanceof ThreadPoolExecutor) {
+            try {
+                ((ThreadPoolExecutor) audioNetworkExecutor).getQueue().clear();
+            } catch (Exception ignored) {
+            }
+        }
         if (audioCaptureThread != null) {
             try {
                 audioCaptureThread.interrupt();
@@ -1027,7 +1045,7 @@ public class ScreenCaptureService extends Service {
         return header;
     }
 
-    private void sendAudioChunkToServer(final String base64Audio) {
+    private void sendAudioChunkToServer(final String base64Pcm) {
         if (audioNetworkExecutor == null || audioNetworkExecutor.isShutdown()) {
             return;
         }
@@ -1039,19 +1057,21 @@ public class ScreenCaptureService extends Service {
                         "http://192.168.31.223:5001",
                         "http://10.0.2.2:5001"
                 };
+                String lastTried = "";
                 for (String h : hosts) {
-                    if (h == null || h.isEmpty() || h.contains("localhost") || h.contains("127.0.0.1")) continue;
+                    if (h == null || h.isEmpty() || h.equals(lastTried) || h.contains("localhost") || h.contains("127.0.0.1")) continue;
+                    lastTried = h;
                     HttpURLConnection conn = null;
                     try {
                         URL url = new URL(h + "/api/sessions/" + roomId + "/audio-chunk");
                         conn = (HttpURLConnection) url.openConnection();
                         conn.setRequestMethod("POST");
-                        conn.setConnectTimeout(800);
-                        conn.setReadTimeout(800);
+                        conn.setConnectTimeout(600);
+                        conn.setReadTimeout(600);
                         conn.setDoOutput(true);
                         conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
 
-                        String json = "{\"audio\":\"" + base64Audio + "\",\"senderId\":\"RW-MEDIA-AUDIO\"}";
+                        String json = "{\"pcmBase64\":\"" + base64Pcm + "\",\"sr\":16000,\"senderId\":\"RW-MEDIA-AUDIO\"}";
                         byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
                         conn.setFixedLengthStreamingMode(bytes.length);
 
@@ -1062,6 +1082,12 @@ public class ScreenCaptureService extends Service {
 
                         int code = conn.getResponseCode();
                         if (code >= 200 && code < 300) {
+                            try {
+                                InputStream is = conn.getInputStream();
+                                if (is != null) is.close();
+                            } catch (Exception ignored) {}
+                            serverUrl = h;
+                            conn = null; // Reuse HTTP keep-alive socket for smooth consecutive chunks
                             break;
                         }
                     } catch (Exception ignored) {

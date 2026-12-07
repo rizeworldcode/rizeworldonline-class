@@ -24,11 +24,15 @@ app.use(express.json({ limit: '15mb' }));
 
 const server = http.createServer(app);
 const io = new Server(server, {
+  perMessageDeflate: false,
   cors: {
     origin: '*',
     methods: ['GET', 'POST'],
   },
 });
+
+// Dedicated low-latency namespace so voice packets are never queued behind screen/video JPEG frames
+const voiceNs = io.of('/voice');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'rizeworld_ai_digital_marketing_secret_2026';
 
@@ -1944,9 +1948,24 @@ app.get('/api/sessions/:sessionId/screen-frame', (req, res) => {
 // POST /api/sessions/:sessionId/audio-chunk - Receives internal device / media audio frames directly from Android Native Service
 app.post('/api/sessions/:sessionId/audio-chunk', (req, res) => {
   const { sessionId } = req.params;
-  const { audio, senderId } = req.body || {};
-  if (audio) {
-    io.to(sessionId).emit('audio_chunk', { audio, senderId: senderId || 'RW-MEDIA-AUDIO' });
+  const { audio, pcmBase64, sr, senderId } = req.body || {};
+  const sId = senderId || 'RW-MEDIA-AUDIO';
+  const sUpper = String(sId).trim().toUpperCase();
+  const isMediaRelay = sUpper === 'RW-MEDIA-AUDIO' || sUpper === 'RW-SYSTEM-AUDIO';
+  const targetVoiceRoom = isMediaRelay ? `${sessionId}_students` : sessionId;
+  const targetMainRoom = isMediaRelay ? `${sessionId}_students` : sessionId;
+
+  if (pcmBase64) {
+    try {
+      const pcmBuf = Buffer.from(pcmBase64, 'base64');
+      const payload = { pcm: pcmBuf, sr: Number(sr) || 16000, senderId: sId };
+      voiceNs.to(targetVoiceRoom).emit('pcm_audio', payload);
+      io.to(targetMainRoom).emit('pcm_audio', payload);
+    } catch (e) {}
+  } else if (audio) {
+    const payload = { audio, senderId: sId };
+    voiceNs.to(targetVoiceRoom).emit('audio_chunk', payload);
+    io.to(targetMainRoom).emit('audio_chunk', payload);
   }
   return res.json({ success: true });
 });
@@ -2154,9 +2173,14 @@ io.on('connection', (socket) => {
       socket.emit('raised_hands_updated', getRaisedHandsForSession('SES-LIVE-101'));
     }
 
-    // Join student specific private channel so trainer can target this student
+    // Join student/trainer targeted peer room for 1-to-1 WebRTC signaling
+    const peerKey = normId(user && user.instituteId);
+    if (peerKey) {
+      socket.join(`${roomId}_peer_${peerKey}`);
+    }
     if (!isTrainerUser) {
       socket.join(`${roomId}_student_${user.instituteId}`);
+      socket.join(`${roomId}_students`);
     }
 
     // Add or update participant
@@ -2494,6 +2518,29 @@ io.on('connection', (socket) => {
     });
   });
 
+  // Real-time WebRTC Signaling Relay (Audio-only Opus P2P star topology with targeted peer delivery)
+  socket.on('webrtc_signal', ({ roomId, toId, fromId, fromRole, fromName, signal } = {}) => {
+    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+    const target = normId(toId);
+    if (!target || !signal) return;
+    io.to(`${rId}_peer_${target}`).emit('webrtc_signal', {
+      roomId: rId,
+      fromId: normId(fromId || socket.user?.instituteId),
+      fromRole: fromRole || socket.user?.role || 'student',
+      fromName: fromName || socket.user?.name || 'Participant',
+      toId: target,
+      signal,
+    });
+  });
+
+  socket.on('webrtc_ready', ({ roomId, peerId, role } = {}) => {
+    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+    socket.to(rId).emit('webrtc_ready', {
+      peerId: normId(peerId || socket.user?.instituteId),
+      role: role || socket.user?.role || 'student',
+    });
+  });
+
   // Real-time Microphone Audio Stream Relay (Legacy WAV/WebM chunks + Ultra-low-latency PCM)
   // Drops any audio from trainer-muted students at the server so NOBODY in class can hear them!
   socket.on('audio_chunk', ({ roomId, audio, senderId }) => {
@@ -2702,6 +2749,46 @@ io.on('connection', (socket) => {
         });
         console.log(`🔌 [Disconnect] ${socket.user.name} disconnected from room ${socket.roomId}`);
       }
+    }
+  });
+});
+
+// Dedicated /voice namespace handler (runs on its own WebSocket transport when client connects with forceNew: true)
+voiceNs.on('connection', (vSocket) => {
+  vSocket.on('join_voice', ({ roomId, instituteId, role } = {}) => {
+    const rId = roomId || 'SES-LIVE-101';
+    vSocket.join(rId);
+    vSocket.roomId = rId;
+    vSocket.instituteId = instituteId || '';
+    const isTrainerVoice =
+      (role && String(role).toLowerCase() === 'trainer') ||
+      (instituteId && String(instituteId).toUpperCase().startsWith('RW-TRN'));
+    if (!isTrainerVoice) {
+      vSocket.join(`${rId}_students`);
+    }
+  });
+
+  vSocket.on('pcm_audio', ({ roomId, pcm, sr, senderId } = {}) => {
+    const rId = roomId || vSocket.roomId || 'SES-LIVE-101';
+    const room = liveRooms[rId];
+    const sKey = normId(senderId || vSocket.instituteId);
+    if (room && sKey && room.mutedStudents && room.mutedStudents[sKey]) {
+      return;
+    }
+    if (pcm) {
+      vSocket.to(rId).emit('pcm_audio', { pcm, sr, senderId });
+    }
+  });
+
+  vSocket.on('audio_chunk', ({ roomId, audio, senderId } = {}) => {
+    const rId = roomId || vSocket.roomId || 'SES-LIVE-101';
+    const room = liveRooms[rId];
+    const sKey = normId(senderId || vSocket.instituteId);
+    if (room && sKey && room.mutedStudents && room.mutedStudents[sKey]) {
+      return;
+    }
+    if (audio) {
+      vSocket.to(rId).emit('audio_chunk', { audio, senderId });
     }
   });
 });

@@ -1,7 +1,7 @@
 // Smart Backend Host Resolution for Desktop Web, Laptop, and Mobile Browsers
-const CURRENT_MACHINE_IP = '192.168.31.19';
+const CURRENT_MACHINE_IP = '192.168.31.223';
 const LAN_HOST = `http://${CURRENT_MACHINE_IP}:5001`;
-const LAN_HOST_ALT = 'http://192.168.31.17:5001';
+const LAN_HOST_ALT = 'http://192.168.31.19:5001';
 const LOCAL_HOST = 'http://localhost:5001';
 
 let resolvedBaseUrl = null;
