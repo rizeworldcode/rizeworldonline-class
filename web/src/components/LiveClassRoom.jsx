@@ -608,7 +608,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       }
       const ctx = playbackCtxRef.current;
       if (ctx.state === 'suspended') {
-        ctx.resume().catch(() => {});
+        ctx.resume().catch(() => { });
       }
 
       let int16;
@@ -655,7 +655,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       src.connect(ctx.destination);
       src.start(nextAudioTimeRef.current);
       nextAudioTimeRef.current += audioBuffer.duration;
-    } catch (e) {}
+    } catch (e) { }
   }, []);
 
   // Sequential audio playback queue for non-WAV fallback (tightly capped to prevent lag)
@@ -699,7 +699,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
             playPcmChunk(bytes.buffer, 16000);
             return;
           }
-        } catch (e) {}
+        } catch (e) { }
       }
       audioQueueRef.current.push(chunk);
       if (!isPlayingAudioRef.current) {
@@ -736,7 +736,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       entry.pc.onconnectionstatechange = null;
       entry.pc.oniceconnectionstatechange = null;
       entry.pc.close();
-    } catch (e) {}
+    } catch (e) { }
     try {
       if (entry.remoteAudioEl) {
         entry.remoteAudioEl.pause();
@@ -745,7 +745,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
           entry.remoteAudioEl.parentNode.removeChild(entry.remoteAudioEl);
         }
       }
-    } catch (e) {}
+    } catch (e) { }
     rtcPeersRef.current.delete(peerIdUpper);
     webrtcConnectedPeersRef.current.delete(peerIdUpper);
   }, []);
@@ -758,7 +758,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
   const syncMicTrackToAllPeers = useCallback((audioTrack) => {
     rtcPeersRef.current.forEach((entry) => {
       if (entry?.audioSender && typeof entry.audioSender.replaceTrack === 'function') {
-        entry.audioSender.replaceTrack(audioTrack || null).catch(() => {});
+        entry.audioSender.replaceTrack(audioTrack || null).catch(() => { });
       }
     });
   }, []);
@@ -1077,7 +1077,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         const remoteStream = (ev.streams && ev.streams[0]) || new MediaStream([ev.track]);
         if (remoteAudioEl.srcObject !== remoteStream) {
           remoteAudioEl.srcObject = remoteStream;
-          remoteAudioEl.play().catch(() => {});
+          remoteAudioEl.play().catch(() => { });
         }
       };
 
@@ -1119,9 +1119,9 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         entry.audioSender = tx.sender;
         const currentTrack = micStreamRef.current?.getAudioTracks?.()[0] || null;
         if (currentTrack) {
-          tx.sender.replaceTrack(currentTrack).catch(() => {});
+          tx.sender.replaceTrack(currentTrack).catch(() => { });
         }
-      } catch (e) {}
+      } catch (e) { }
 
       return entry;
     };
@@ -1155,7 +1155,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
           await entry.pc.setRemoteDescription(signal.description);
           while (entry.candidateQueue.length > 0) {
             const c = entry.candidateQueue.shift();
-            await entry.pc.addIceCandidate(c).catch(() => {});
+            await entry.pc.addIceCandidate(c).catch(() => { });
           }
           if (signal.description.type === 'offer') {
             await entry.pc.setLocalDescription();
@@ -1181,7 +1181,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
             if (!entry.ignoreOffer) throw e;
           }
         }
-      } catch (err) {}
+      } catch (err) { }
     });
 
     socket.on('webrtc_ready', ({ peerId, role }) => {
@@ -1663,7 +1663,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         try {
           if (micStreamRef.current) stopMicStream();
           if (cameraStreamRef.current) stopCameraStream();
-        } catch (e) {}
+        } catch (e) { }
         alert(message || 'You have been removed from the live class by the trainer.');
         onLeave();
       }
@@ -1686,7 +1686,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       } catch (e) { }
       try {
         voiceSocket.disconnect();
-      } catch (e) {}
+      } catch (e) { }
       voiceSocketRef.current = null;
       closeAllRtcPeers();
       socket.disconnect();
@@ -1991,7 +1991,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
             try {
               if (micStreamRef.current) stopMicStream();
               if (cameraStreamRef.current) stopCameraStream();
-            } catch (e) {}
+            } catch (e) { }
             alert('You have been removed from the live class by the trainer.');
             onLeave();
             return;
@@ -2057,7 +2057,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
             }
           }
         }
-      } catch (e) {}
+      } catch (e) { }
     };
 
     pollLiveState();
@@ -2157,7 +2157,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ mode }),
-        }).catch(() => {});
+        }).catch(() => { });
       }
     }
   };
@@ -2254,8 +2254,8 @@ export default function LiveClassRoom({ user, session, onLeave }) {
     'Prof. Neha Sharma';
   const resolvedTrainerAvatar = normalizeAvatarPath(
     (isTrainer ? myAvatarUrl : null) ||
-      savedTrainerProfile?.avatarUrl ||
-      session?.trainerAvatar,
+    savedTrainerProfile?.avatarUrl ||
+    session?.trainerAvatar,
     './assets/trainer_avatar.jpg'
   );
 
@@ -2361,7 +2361,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         name: myDisplayName,
         handRaised: nextState,
       }),
-    }).catch(() => {});
+    }).catch(() => { });
   };
 
   const handleClearSingleHandRaise = async (studentId) => {
@@ -2385,7 +2385,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ studentId, name: existing?.name || 'Student', handRaised: false }),
       });
-    } catch (e) {}
+    } catch (e) { }
   };
 
   const handleAcknowledgeRaisedHands = async () => {
@@ -2406,7 +2406,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ studentId: h.studentId, name: h.name, handRaised: false }),
         });
-      } catch (e) {}
+      } catch (e) { }
     }
   };
 
@@ -2556,7 +2556,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
   // Shared low-latency AudioWorklet PCM capture helper (used for Mic and Web Screen/Tab audio)
   const createPcmCapturePipeline = useCallback(async ({ stream, onPcmBuffer, onVolume, isActive }) => {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx || !stream) return () => {};
+    if (!AudioCtx || !stream) return () => { };
 
     let audioCtx;
     try {
@@ -2565,7 +2565,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       audioCtx = new AudioCtx();
     }
     if (audioCtx.state === 'suspended') {
-      audioCtx.resume().catch(() => {});
+      audioCtx.resume().catch(() => { });
     }
 
     const source = audioCtx.createMediaStreamSource(stream);
@@ -2652,8 +2652,8 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         await audioCtx.audioWorklet.addModule(workletUrl);
         if (!isActive()) {
           URL.revokeObjectURL(workletUrl);
-          try { audioCtx.close(); } catch (e) {}
-          return () => {};
+          try { audioCtx.close(); } catch (e) { }
+          return () => { };
         }
         workletNode = new AudioWorkletNode(audioCtx, 'rz-pcm-processor', {
           processorOptions: { stride, targetRate, frameSize },
@@ -2713,20 +2713,20 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         try {
           workletNode.port.onmessage = null;
           workletNode.disconnect();
-        } catch (e) {}
+        } catch (e) { }
       }
       if (workletUrl) {
-        try { URL.revokeObjectURL(workletUrl); } catch (e) {}
+        try { URL.revokeObjectURL(workletUrl); } catch (e) { }
       }
       if (scriptNode) {
         try {
           scriptNode.onaudioprocess = null;
           scriptNode.disconnect();
-        } catch (e) {}
+        } catch (e) { }
       }
-      try { silentGain.disconnect(); } catch (e) {}
-      try { source.disconnect(); } catch (e) {}
-      try { audioCtx.close(); } catch (e) {}
+      try { silentGain.disconnect(); } catch (e) { }
+      try { source.disconnect(); } catch (e) { }
+      try { audioCtx.close(); } catch (e) { }
     };
   }, []);
 
@@ -2735,7 +2735,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
     if (micCleanupRef.current) {
       try {
         micCleanupRef.current();
-      } catch (e) {}
+      } catch (e) { }
       micCleanupRef.current = null;
     }
     if (micAnimFrameRef.current) {
@@ -2746,26 +2746,26 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       try {
         micWorkletNodeRef.current.port.onmessage = null;
         micWorkletNodeRef.current.disconnect();
-      } catch (e) {}
+      } catch (e) { }
       micWorkletNodeRef.current = null;
     }
     if (micWorkletUrlRef.current) {
       try {
         URL.revokeObjectURL(micWorkletUrlRef.current);
-      } catch (e) {}
+      } catch (e) { }
       micWorkletUrlRef.current = null;
     }
     if (micProcessorRef.current) {
       try {
         micProcessorRef.current.onaudioprocess = null;
         micProcessorRef.current.disconnect();
-      } catch (e) {}
+      } catch (e) { }
       micProcessorRef.current = null;
     }
     if (micGainRef.current) {
       try {
         micGainRef.current.disconnect();
-      } catch (e) {}
+      } catch (e) { }
       micGainRef.current = null;
     }
     if (mediaRecorderRef.current) {
@@ -2902,15 +2902,15 @@ export default function LiveClassRoom({ user, session, onLeave }) {
           body: JSON.stringify(
             active && frameData
               ? {
-                  active: true,
-                  frame: frameData,
-                  presenterId: myInstituteId,
-                  presenterName: myDisplayName,
-                  presenterRole: effectiveRole,
-                }
+                active: true,
+                frame: frameData,
+                presenterId: myInstituteId,
+                presenterName: myDisplayName,
+                presenterRole: effectiveRole,
+              }
               : { active: false }
           ),
-        }).catch(() => {});
+        }).catch(() => { });
       }
     },
     [apiHost, roomId, isTrainer, user, myInstituteId, myDisplayName]
@@ -2923,19 +2923,19 @@ export default function LiveClassRoom({ user, session, onLeave }) {
     if (displayAudioCleanupRef.current) {
       try {
         displayAudioCleanupRef.current();
-      } catch (e) {}
+      } catch (e) { }
       displayAudioCleanupRef.current = null;
     }
     if (screenWorkerRef.current) {
       try {
         screenWorkerRef.current.terminate();
-      } catch (e) {}
+      } catch (e) { }
       screenWorkerRef.current = null;
     }
     if (screenWorkerUrlRef.current) {
       try {
         URL.revokeObjectURL(screenWorkerUrlRef.current);
-      } catch (e) {}
+      } catch (e) { }
       screenWorkerUrlRef.current = null;
     }
     if (screenVideoIntervalRef.current) {
@@ -2967,7 +2967,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mode: 'video' }),
-      }).catch(() => {});
+      }).catch(() => { });
     }
   }, [apiHost, roomId, pushScreenFrameToBackend]);
 
@@ -3139,7 +3139,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
           const audioOnlyStream = new MediaStream([screenAudioTracks[0]]);
           const mediaSenderId = isTrainer ? 'RW-MEDIA-AUDIO' : myInstituteId;
           if (displayAudioCleanupRef.current) {
-            try { displayAudioCleanupRef.current(); } catch (e) {}
+            try { displayAudioCleanupRef.current(); } catch (e) { }
           }
           displayAudioCleanupRef.current = await createPcmCapturePipeline({
             stream: audioOnlyStream,
@@ -3162,7 +3162,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         vid.srcObject = stream;
         vid.muted = true;
         vid.playsInline = true;
-        await vid.play().catch(() => {});
+        await vid.play().catch(() => { });
 
         const offCanvas = document.createElement('canvas');
         const offCtx = offCanvas.getContext('2d', { alpha: false });
@@ -3193,11 +3193,11 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         };
 
         if (screenWorkerRef.current) {
-          try { screenWorkerRef.current.terminate(); } catch (e) {}
+          try { screenWorkerRef.current.terminate(); } catch (e) { }
           screenWorkerRef.current = null;
         }
         if (screenWorkerUrlRef.current) {
-          try { URL.revokeObjectURL(screenWorkerUrlRef.current); } catch (e) {}
+          try { URL.revokeObjectURL(screenWorkerUrlRef.current); } catch (e) { }
           screenWorkerUrlRef.current = null;
         }
         if (screenVideoIntervalRef.current) {
@@ -3386,7 +3386,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ studentId }),
         });
-      } catch (e) {}
+      } catch (e) { }
     },
     [apiHost, roomId]
   );
@@ -3408,7 +3408,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ studentId }),
         });
-      } catch (e) {}
+      } catch (e) { }
     },
     [apiHost, roomId]
   );
@@ -3434,7 +3434,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ studentId }),
         });
-      } catch (e) {}
+      } catch (e) { }
     },
     [apiHost, roomId]
   );
@@ -3453,7 +3453,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ startLive: false }),
         });
-      } catch (e) {}
+      } catch (e) { }
       if (socketRef.current) {
         socketRef.current.emit('end_class', { roomId: targetId });
       }
