@@ -18,16 +18,58 @@ const Session = require('./models/Session');
 const Note = require('./models/Note');
 const { initAuthModels } = require('./models/ExternalModels');
 
+const ALLOWED_ORIGINS = [
+  'https://rizeworldclasses.in',
+  'https://www.rizeworldclasses.in',
+  'https://backend.rizeworldclasses.in',
+  'https://appassets.androidplatform.net',
+  'http://localhost:5174',
+  'http://localhost:5173',
+  'http://192.168.31.223:5174',
+];
+
+const corsOptions = {
+  origin: (origin, callback) => {
+    if (!origin || ALLOWED_ORIGINS.includes(origin)) {
+      return callback(null, origin || true);
+    }
+    return callback(null, true);
+  },
+  methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Origin', 'X-Requested-With', 'Content-Type', 'Accept', 'Authorization'],
+  credentials: true,
+  optionsSuccessStatus: 204,
+};
+
 const app = express();
-app.use(cors());
+app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
+app.use((req, res, next) => {
+  const reqOrigin = req.headers.origin;
+  if (reqOrigin && ALLOWED_ORIGINS.includes(reqOrigin)) {
+    res.header('Access-Control-Allow-Origin', reqOrigin);
+    res.header('Access-Control-Allow-Credentials', 'true');
+  } else {
+    res.header('Access-Control-Allow-Origin', '*');
+  }
+  res.header('Access-Control-Allow-Methods', 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS');
+  res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
+  res.header('Vary', 'Origin');
+  if (req.method === 'OPTIONS') {
+    return res.sendStatus(204);
+  }
+  next();
+});
 app.use(express.json({ limit: '15mb' }));
 
 const server = http.createServer(app);
 const io = new Server(server, {
   perMessageDeflate: false,
   cors: {
-    origin: '*',
-    methods: ['GET', 'POST'],
+    origin: (origin, callback) => callback(null, origin || '*'),
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Origin', 'X-Requested-With', 'Content-Type', 'Accept', 'Authorization'],
+    credentials: true,
   },
 });
 
