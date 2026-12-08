@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<classpath>
+	<classpathentry kind="src" path="onlineClassApp/android-app/app/src/main/java"/>
+	<classpathentry kind="con" path="org.eclipse.jdt.launching.JRE_CONTAINER"/>
+	<classpathentry kind="lib" path="C:/Users/Admin/AppData/Local/Android/Sdk/platforms/android-37.0/android.jar"/>
+	<classpathentry kind="output" path="onlineClassApp/android-app/build/obj"/>
+</classpath>

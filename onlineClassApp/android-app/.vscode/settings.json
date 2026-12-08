@@ -12,7 +12,12 @@
   "java.configuration.updateBuildConfiguration": "disabled",
   "java.import.gradle.enabled": false,
   "java.import.maven.enabled": false,
-  "java.project.explorer.projects": [],
+  "java.project.sourcePaths": [
+    "app/src/main/java"
+  ],
+  "java.project.referencedLibraries": [
+    "C:/Users/Admin/AppData/Local/Android/Sdk/platforms/android-37.0/android.jar"
+  ],
   "java.import.exclusions": [
     "**/node_modules/**",
     "**/.metadata/**",
