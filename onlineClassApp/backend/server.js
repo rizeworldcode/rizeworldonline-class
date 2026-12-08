@@ -2917,7 +2917,7 @@ initStore().then(() => {
     console.log(`   • Download Page:  http://${localIp}:${PORT}/download`);
     console.log(`   • Direct APK URL: http://${localIp}:${PORT}/RizeWorldLiveClass.apk`);
 
-    if (fs.existsSync(certKeyPath) && fs.existsSync(certCrtPath)) {
+    if (process.env.DISABLE_HTTPS !== 'true' && fs.existsSync(certKeyPath) && fs.existsSync(certCrtPath)) {
       try {
         const httpsServer = https.createServer(
           {
@@ -2926,8 +2926,11 @@ initStore().then(() => {
           },
           app
         );
-        io.attach(httpsServer);
+        httpsServer.on('error', (tlsErr) => {
+          console.warn(`⚠️ HTTPS server skipped on port ${HTTPS_PORT} (${tlsErr.code || 'ERR'}):`, tlsErr.message);
+        });
         httpsServer.listen(HTTPS_PORT, '0.0.0.0', () => {
+          io.attach(httpsServer);
           console.log(`🔒 HTTPS Secure Portal running on:`);
           console.log(`   • Secure Web/PC:  https://${localIp}:${HTTPS_PORT}/pc/`);
           console.log(`   • Secure Local:   https://localhost:${HTTPS_PORT}/pc/`);
