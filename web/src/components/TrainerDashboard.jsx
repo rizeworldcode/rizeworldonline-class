@@ -161,28 +161,28 @@ function HeroCutoutPicker({ bannerImage, onUpload, onSelectPreset, onReset }) {
     setPreviewErr(false);
   }, [bannerImage]);
 
-  const previewSrc = bannerImage ? normalizeAssetUrl(bannerImage, '') : '';
-  const presetUrl = './assets/hero_mentor_cutout.png';
-  const isPresetSelected = previewSrc === presetUrl || bannerImage === '/assets/hero_mentor_cutout.png';
+  const previewSrc = bannerImage ? normalizeAssetUrl(bannerImage, './assets/mentor_custom.png') : './assets/mentor_custom.png';
+  const presetUrl = './assets/mentor_custom.png';
+  const isPresetSelected = !bannerImage || previewSrc === presetUrl || bannerImage === '/assets/mentor_custom.png';
   return (
     <div className="space-y-1.5 pt-1 border-t border-slate-100">
       <div className="flex items-center justify-between gap-2">
         <label className="text-xs font-black text-slate-900">
           Blue Card Cutout Image <span className="font-semibold text-slate-400">(Hero Card Only)</span>
         </label>
-        {bannerImage && (
+        {bannerImage && !isPresetSelected && (
           <button
             type="button"
             onClick={onReset}
             className="text-[11px] font-bold text-rose-600 hover:text-rose-700 cursor-pointer"
           >
-            Remove Image
+            Reset Default
           </button>
         )}
       </div>
       <div className="flex items-center gap-3 p-2.5 rounded-2xl bg-slate-50 border border-slate-200/80">
         <div className="w-14 h-14 rounded-xl bg-gradient-to-br from-[#003882] to-[#0A5CD6] flex items-end justify-center overflow-hidden shrink-0 shadow-xs">
-          {previewSrc && !previewErr ? (
+          {!previewErr ? (
             <img
               src={previewSrc}
               alt="Blue Card Cutout Preview"
@@ -1623,9 +1623,10 @@ export default function TrainerDashboard({
             {(() => {
               const nextScheduled = !liveSession && upcomingSessions.length > 0 ? upcomingSessions[0] : null;
               const heroSession = liveSession || nextScheduled;
-              const heroBannerSrc = heroSession?.bannerImage
-                ? normalizeAssetUrl(heroSession.bannerImage, '')
-                : '';
+              const heroBannerSrc =
+                heroSession?.bannerImage && !heroBannerError
+                  ? normalizeAssetUrl(heroSession.bannerImage, './assets/mentor_custom.png')
+                  : './assets/mentor_custom.png';
               const heroTrainerName = heroSession?.trainerName || trainerProfile.name || 'Faculty Mentor';
 
               if (isSessionsLoading && !heroSession) {
@@ -1758,18 +1759,18 @@ export default function TrainerDashboard({
                   </div>
 
                   <div className="w-[38%] sm:w-[40%] md:w-[34%] max-w-[260px] flex items-end justify-end pr-1 sm:pr-4 pt-3 shrink-0 pointer-events-none select-none overflow-hidden">
-                    {heroBannerSrc && !heroBannerError ? (
-                      <img
-                        src={heroBannerSrc}
-                        alt={heroTrainerName}
-                        className="w-full max-h-[185px] sm:max-h-[235px] md:max-h-[260px] object-contain object-bottom pointer-events-none select-none drop-shadow-2xl"
-                        onError={() => setHeroBannerError(true)}
-                      />
-                    ) : (
-                      <div className="w-24 h-24 sm:w-32 sm:h-32 md:w-36 md:h-36 mb-4 sm:mb-6 mr-2 sm:mr-4 rounded-full bg-white/10 border-2 border-white/20 flex items-center justify-center text-white/75">
-                        <FiUser size={44} className="stroke-[1.6]" />
-                      </div>
-                    )}
+                    <img
+                      src={heroBannerSrc}
+                      alt={heroTrainerName}
+                      className="w-full max-h-[185px] sm:max-h-[235px] md:max-h-[260px] object-contain object-bottom pointer-events-none select-none drop-shadow-2xl"
+                      onError={(e) => {
+                        if (!heroBannerError) {
+                          setHeroBannerError(true);
+                        } else {
+                          e.currentTarget.src = './assets/trainer_avatar.jpg';
+                        }
+                      }}
+                    />
                   </div>
                 </div>
               );
