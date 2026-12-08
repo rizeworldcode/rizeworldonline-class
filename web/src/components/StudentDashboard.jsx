@@ -869,15 +869,6 @@ export default function StudentDashboard({
                 <p className="text-xs font-bold text-slate-600">
                   Live Project Learning
                 </p>
-                <div className="pt-2">
-                  <button
-                    type="button"
-                    onClick={() => onTabChange && onTabChange('schedule')}
-                    className="px-5 py-2.5 bg-[#0F4D33] hover:bg-[#0b3825] text-white text-xs font-bold rounded-full transition-all shadow-sm"
-                  >
-                    View Batch & Timings
-                  </button>
-                </div>
               </div>
             </div>
           </div>
