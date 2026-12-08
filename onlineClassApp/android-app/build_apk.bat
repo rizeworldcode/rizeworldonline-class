@@ -33,7 +33,6 @@ echo [3/6] Packaging resources with aapt2...
   -o "%BUILD_DIR%\unaligned.apk" ^
   --manifest "%MAIN_DIR%\AndroidManifest.xml" ^
   -I "%PLATFORM%" ^
-  -A "%BUILD_DIR%\assets" ^
   --java "%BUILD_DIR%\gen"
 if %ERRORLEVEL% neq 0 (
   echo [ERROR] aapt2 packaging failed!
@@ -45,7 +44,7 @@ echo [4/6] Compiling Java classes with JBR javac...
 "%JBR%\bin\javac.exe" -source 11 -target 11 ^
   -cp "%PLATFORM%" ^
   -d "%BUILD_DIR%\obj" ^
-  "%MAIN_DIR%\java\com\rizeworld\liveclass\*.java"
+  "%MAIN_DIR%\java\com\rizeworld\liveclass\MainActivity.java" "%MAIN_DIR%\java\com\rizeworld\liveclass\ScreenCaptureService.java"
 if %ERRORLEVEL% neq 0 (
   echo [ERROR] Java compilation failed!
   pause
@@ -64,6 +63,7 @@ if %ERRORLEVEL% neq 0 (
 )
 
 echo [6/6] Packaging and signing APK...
+"%JBR%\bin\jar.exe" -uf "%BUILD_DIR%\unaligned.apk" -C "%BUILD_DIR%" assets
 "%JBR%\bin\jar.exe" -uf "%BUILD_DIR%\unaligned.apk" -C "%BUILD_DIR%\dex" classes.dex
 
 "%BUILD_TOOLS%\zipalign.exe" -f 4 "%BUILD_DIR%\unaligned.apk" "%BUILD_DIR%\aligned.apk"

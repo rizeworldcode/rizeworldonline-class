@@ -18,20 +18,43 @@ export default function App() {
     const token = authData?.token;
     if (!token || token.startsWith('offline-') || token.startsWith('demo-')) return;
     let cancelled = false;
-    resolveWorkingApiBase()
-      .then(async (host) => {
+
+    const syncAuthProfile = async () => {
+      try {
+        const host = await resolveWorkingApiBase();
+        if (!host || cancelled) return;
         const res = await fetch(`${host}/api/auth/me`, {
           headers: { Authorization: `Bearer ${token}` },
         });
         const data = await res.json();
         if (!cancelled && res.ok && data.success && data.user) {
           localStorage.setItem('rizeworld_user', JSON.stringify(data.user));
-          setAuthData((prev) => (prev ? { ...prev, user: data.user } : prev));
+          setAuthData((prev) => {
+            if (!prev) return prev;
+            if (JSON.stringify(prev.user) === JSON.stringify(data.user)) return prev;
+            return { ...prev, user: data.user };
+          });
         }
-      })
-      .catch(() => {});
+      } catch (e) {}
+    };
+
+    syncAuthProfile();
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        syncAuthProfile();
+      }
+    };
+
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    const intervalId = window.setInterval(syncAuthProfile, 30000);
+
     return () => {
       cancelled = true;
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.clearInterval(intervalId);
     };
   }, [authData?.token]);
 

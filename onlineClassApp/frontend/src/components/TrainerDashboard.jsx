@@ -28,12 +28,128 @@ import {
   FiCamera,
   FiEdit3,
   FiZap,
-  FiAward,
   FiStar,
   FiSparkles,
   FiBell,
   FiMessageSquare,
 } from './icons.jsx';
+
+const normalizeAssetUrl = (url, fallback) => {
+  if (!url || typeof url !== 'string') return fallback;
+  if (url.startsWith('/assets/')) return `.${url}`;
+  return url;
+};
+
+const extractSyncedTrainerAvatar = (userObj) => {
+  if (!userObj || typeof userObj !== 'object') return '';
+  const candidates = [
+    userObj.avatarUrl,
+    userObj.profile_pic,
+    userObj.profile_image,
+    userObj.profilePic,
+    userObj.profileImage,
+    userObj.avatar,
+    userObj.photo,
+    userObj.image,
+  ];
+  for (const cand of candidates) {
+    if (typeof cand === 'string' && cand.trim()) {
+      const trimmed = cand.trim();
+      if (trimmed.toLowerCase() === 'null' || trimmed.toLowerCase() === 'undefined') continue;
+      return normalizeAssetUrl(trimmed, '');
+    }
+  }
+  return '';
+};
+
+function TrainerAvatarContent({
+  avatarUrl,
+  altName,
+  hasError = false,
+  onError,
+  iconSize = 20,
+  iconClassName = '',
+  bgClassName = 'bg-gradient-to-b from-slate-100 to-slate-200/80 text-slate-400',
+}) {
+  const [localError, setLocalError] = useState(false);
+
+  useEffect(() => {
+    setLocalError(false);
+  }, [avatarUrl]);
+
+  if (avatarUrl && !hasError && !localError) {
+    return (
+      <img
+        src={avatarUrl}
+        alt={altName}
+        className="w-full h-full object-cover object-top"
+        onError={() => {
+          setLocalError(true);
+          if (onError) onError();
+        }}
+      />
+    );
+  }
+  return (
+    <div className={`w-full h-full flex items-center justify-center ${bgClassName}`}>
+      <FiUser size={iconSize} className={iconClassName} />
+    </div>
+  );
+}
+
+function HeroCutoutPicker({ bannerImage, onUpload, onReset }) {
+  const [previewErr, setPreviewErr] = useState(false);
+
+  useEffect(() => {
+    setPreviewErr(false);
+  }, [bannerImage]);
+
+  const previewSrc = bannerImage ? normalizeAssetUrl(bannerImage, '') : '';
+  return (
+    <div className="space-y-1.5 pt-1 border-t border-slate-100">
+      <div className="flex items-center justify-between gap-2">
+        <label className="text-xs font-black text-slate-900">
+          Blue Card Cutout Image <span className="font-semibold text-slate-400">(Hero Card Only)</span>
+        </label>
+        {bannerImage && (
+          <button
+            type="button"
+            onClick={onReset}
+            className="text-[11px] font-bold text-rose-600 hover:text-rose-700 cursor-pointer"
+          >
+            Remove Image
+          </button>
+        )}
+      </div>
+      <div className="flex items-center gap-3 p-2.5 rounded-2xl bg-slate-50 border border-slate-200/80">
+        <div className="w-14 h-14 rounded-xl bg-gradient-to-br from-[#003882] to-[#0A5CD6] flex items-end justify-center overflow-hidden shrink-0 shadow-xs">
+          {previewSrc && !previewErr ? (
+            <img
+              src={previewSrc}
+              alt="Blue Card Cutout Preview"
+              className="w-full h-full object-contain object-bottom"
+              onError={() => setPreviewErr(true)}
+            />
+          ) : (
+            <div className="w-full h-full flex items-center justify-center text-white/75">
+              <FiUser size={24} />
+            </div>
+          )}
+        </div>
+        <div className="flex-1 min-w-0 space-y-1">
+          <p className="text-[10px] font-semibold text-slate-500 leading-snug">
+            Transparent PNG upload karein — isse Trainer ki profile photo change nahi hogi.
+          </p>
+          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:border-[#005FE6] text-[11px] font-bold text-slate-700 cursor-pointer shadow-2xs transition-colors">
+            <FiUploadCloud size={13} className="text-[#005FE6]" />
+            <span>{bannerImage ? 'Change Cutout PNG' : 'Upload Cutout PNG'}</span>
+            <input type="file" accept="image/png,image/*" className="hidden" onChange={onUpload} />
+          </label>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 // Dynamic Institute Faculty fetched from backend /api/trainers (zero dummy faculty)
 const FACULTY_TRAINERS = [];
@@ -112,8 +228,48 @@ const buildFormattedTimeSlot = (day, startTime, endTime) => {
 };
 
 export default function TrainerDashboard({ user, onLogout, onStartLive }) {
-  const [liveSession, setLiveSession] = useState(INITIAL_LIVE_SESSION);
-  const [upcomingSessions, setUpcomingSessions] = useState(INITIAL_UPCOMING_SESSIONS);
+  const [liveSession, setLiveSession] = useState(() => {
+    try {
+      const raw = localStorage.getItem('rizeworld_trainer_sessions_cache');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return parsed?.liveSession || INITIAL_LIVE_SESSION;
+      }
+    } catch (e) { }
+    return INITIAL_LIVE_SESSION;
+  });
+  const [upcomingSessions, setUpcomingSessions] = useState(() => {
+    try {
+      const raw = localStorage.getItem('rizeworld_trainer_sessions_cache');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed?.upcomingSessions)) return parsed.upcomingSessions;
+      }
+    } catch (e) { }
+    return INITIAL_UPCOMING_SESSIONS;
+  });
+  const [isSessionsLoading, setIsSessionsLoading] = useState(true);
+  const [heroBannerError, setHeroBannerError] = useState(false);
+
+  useEffect(() => {
+    if (isSessionsLoading) return;
+    try {
+      localStorage.setItem(
+        'rizeworld_trainer_sessions_cache',
+        JSON.stringify({ liveSession, upcomingSessions })
+      );
+    } catch (e) { }
+  }, [liveSession, upcomingSessions, isSessionsLoading]);
+
+  const sortSessionsNewestFirst = (list) =>
+    Array.isArray(list)
+      ? [...list].sort(
+        (a, b) =>
+          new Date(b?.updatedAt || b?.createdAt || 0).getTime() -
+          new Date(a?.updatedAt || a?.createdAt || 0).getTime()
+      )
+      : [];
+
   const [activeNav, setActiveNav] = useState('studio'); // 'studio' | 'notes' | 'schedule' | 'profile'
   const [toastMsg, setToastMsg] = useState('');
   const [raisedHands, setRaisedHands] = useState({});
@@ -126,12 +282,13 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
     title: '',
     trainerId: user?.instituteId || '',
     trainerName: user?.name || '',
-    trainerAvatar: '/assets/trainer_avatar.jpg',
+    trainerAvatar: '',
     day: 'Today',
     startTime: '17:00',
     endTime: '18:30',
     durationDays: 30,
     domain: 'Marketing',
+    bannerImage: '',
   });
   const [rescheduleModalSession, setRescheduleModalSession] = useState(null);
   const [rescheduleForm, setRescheduleForm] = useState({
@@ -139,9 +296,37 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
     startTime: '10:00',
     endTime: '11:30',
     durationDays: 30,
+    bannerImage: '',
   });
 
   const getTrainerIdForSession = (ses) => ses.trainerId || '';
+
+  const resolveSessionTrainerAvatar = (ses) => {
+    if (!ses) return '';
+    const sid = getTrainerIdForSession(ses);
+    const matched = facultyTrainers.find(
+      (t) =>
+        (sid && t.trainerId === sid) ||
+        (ses.trainerName && t.name?.toLowerCase() === ses.trainerName.toLowerCase())
+    );
+    if (matched) return matched.avatar;
+    if (
+      (sid && trainerProfile.instituteId && sid === trainerProfile.instituteId) ||
+      (ses.trainerName &&
+        trainerProfile.name &&
+        ses.trainerName.toLowerCase() === trainerProfile.name.toLowerCase())
+    ) {
+      return trainerProfile.avatarUrl || '';
+    }
+    if (
+      ses.trainerAvatar &&
+      ses.trainerAvatar !== './assets/trainer_avatar.jpg' &&
+      ses.trainerAvatar !== '/assets/trainer_avatar.jpg'
+    ) {
+      return normalizeAssetUrl(ses.trainerAvatar, '');
+    }
+    return '';
+  };
 
   const filteredUpcomingSessions = upcomingSessions.filter((ses) => {
     if (selectedFilterTab === 'Today' && ses.dayCategory !== 'today') return false;
@@ -165,14 +350,20 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
       const raw = localStorage.getItem(profileKey);
       if (raw) {
         saved = JSON.parse(raw);
-        if (saved.avatarUrl?.startsWith('data:image')) {
-          saved.avatarUrl = '/assets/trainer_avatar.jpg';
-        }
       }
     } catch (e) { }
+    const adminAvatar = extractSyncedTrainerAvatar(user);
+    const savedAvatar =
+      saved?.avatarUrl &&
+        saved.avatarUrl !== '/assets/trainer_avatar.jpg' &&
+        saved.avatarUrl !== './assets/trainer_avatar.jpg'
+        ? normalizeAssetUrl(saved.avatarUrl, '')
+        : '';
+    const resolvedAvatar = user?.source === 'auth-db' ? adminAvatar : adminAvatar || savedAvatar;
+
     return {
       name: user?.name || saved?.name || 'Prof. Neha Sharma',
-      avatarUrl: saved?.avatarUrl || '/assets/trainer_avatar.jpg',
+      avatarUrl: resolvedAvatar,
       designation: user?.specialization || user?.courseName || saved?.designation || 'Senior Faculty • AI & Growth Marketing',
       instituteId: user?.instituteId || saved?.instituteId || 'RW-TRN-104',
       batch: user?.batch || saved?.batch || 'AI & Digital Marketing',
@@ -187,12 +378,24 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
     };
   });
 
+  const [avatarLoadError, setAvatarLoadError] = useState(false);
+
+  useEffect(() => {
+    setAvatarLoadError(false);
+  }, [trainerProfile.avatarUrl]);
+
+  useEffect(() => {
+    setHeroBannerError(false);
+  }, [liveSession?.bannerImage, upcomingSessions[0]?.bannerImage]);
+
   useEffect(() => {
     if (!user?.instituteId) return;
+    const syncedAvatar = extractSyncedTrainerAvatar(user);
     setTrainerProfile((prev) => ({
       ...prev,
       name: user.name || prev.name,
       instituteId: user.instituteId,
+      avatarUrl: user.source === 'auth-db' ? syncedAvatar : syncedAvatar || prev.avatarUrl,
       designation: user.specialization || user.courseName || prev.designation,
       batch: user.batch || prev.batch,
       phone: user.phone || prev.phone,
@@ -226,7 +429,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
       name: editForm.name.trim() || trainerProfile.name,
       designation: editForm.designation.trim() || trainerProfile.designation,
       phone: editForm.phone.trim() || trainerProfile.phone,
-      avatarUrl: editForm.avatarUrl || trainerProfile.avatarUrl,
+      avatarUrl: editForm.avatarUrl !== undefined ? editForm.avatarUrl : trainerProfile.avatarUrl,
     };
     setTrainerProfile(updated);
     try {
@@ -236,12 +439,29 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
     showToast('Trainer profile updated successfully!');
   };
 
+  const handleBannerCutoutUpload = (e, onLoaded) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 6 * 1024 * 1024) {
+      showToast('Please select a PNG cutout image under 6 MB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      if (typeof event.target?.result === 'string') {
+        onLoaded(event.target.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
   const openRescheduleModal = (ses) => {
     const parsed = parseSessionDayAndTimes(ses);
     setRescheduleModalSession(ses);
     setRescheduleForm({
       ...parsed,
       durationDays: Number(ses?.durationDays) || 30,
+      bannerImage: ses?.bannerImage || '',
     });
   };
 
@@ -268,6 +488,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
           dailyStartTime: rescheduleForm.startTime,
           dailyEndTime: rescheduleForm.endTime,
           durationDays: resolvedDays,
+          bannerImage: rescheduleForm.bannerImage ?? '',
         }),
       });
       const data = await res.json();
@@ -282,12 +503,33 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
     }
 
     if (liveSession && liveSession.sessionId === targetId) {
-      setLiveSession((prev) => (prev ? { ...prev, ...(updatedFromServer || { timeSlot, dayCategory, durationDays: resolvedDays }) } : prev));
+      setLiveSession((prev) =>
+        prev
+          ? {
+            ...prev,
+            ...(updatedFromServer || {
+              timeSlot,
+              dayCategory,
+              durationDays: resolvedDays,
+              bannerImage: rescheduleForm.bannerImage ?? '',
+            }),
+          }
+          : prev
+      );
     } else {
       setUpcomingSessions((prev) =>
         prev.map((s) =>
           s.sessionId === targetId
-            ? { ...s, ...(updatedFromServer || { timeSlot, countdownBadge, dayCategory, durationDays: resolvedDays }) }
+            ? {
+              ...s,
+              ...(updatedFromServer || {
+                timeSlot,
+                countdownBadge,
+                dayCategory,
+                durationDays: resolvedDays,
+                bannerImage: rescheduleForm.bannerImage ?? '',
+              }),
+            }
             : s
         )
       );
@@ -316,7 +558,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
       title: scheduleForm.title.trim(),
       trainerId: scheduleForm.trainerId || user?.instituteId || 'TR-101',
       trainerName: scheduleForm.trainerName || user?.name || 'Faculty Mentor',
-      trainerAvatar: scheduleForm.trainerAvatar || '/assets/trainer_avatar.jpg',
+      trainerAvatar: scheduleForm.trainerAvatar || '',
       batch: 'AI & Digital Marketing • Batch 2026-A1',
       domain: scheduleForm.domain || 'Marketing',
       dayCategory,
@@ -327,7 +569,8 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
       dailyEndTime: scheduleForm.endTime,
       isRecurring: resolvedDays > 1,
       roomCode: `RW-LIVE-${Math.floor(100 + Math.random() * 900)}`,
-      avatar: scheduleForm.trainerAvatar || '/assets/featured_course_girl.jpg',
+      avatar: scheduleForm.bannerImage ? './assets/featured_course_girl.jpg' : scheduleForm.trainerAvatar || './assets/featured_course_girl.jpg',
+      bannerImage: scheduleForm.bannerImage || '',
     };
 
     let savedSession = null;
@@ -357,7 +600,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
     const defaultTrn = facultyTrainers[0] || {
       trainerId: user?.instituteId || '',
       name: user?.name || 'Faculty Mentor',
-      avatar: '/assets/trainer_avatar.jpg',
+      avatar: '',
     };
     setScheduleForm({
       title: '',
@@ -369,6 +612,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
       endTime: '18:30',
       durationDays: 30,
       domain: 'Marketing',
+      bannerImage: '',
     });
     setActiveNav('schedule');
     showToast(`Daily class scheduled for ${resolvedDays} ${resolvedDays === 1 ? 'day' : 'days'}!`);
@@ -388,7 +632,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
       if (res.ok && data.success && data.session) {
         returnedSession = data.session;
       }
-    } catch (err) {}
+    } catch (err) { }
     setLiveSession(null);
     setIsBroadcasting(false);
     if (returnedSession && returnedSession.status === 'upcoming') {
@@ -427,7 +671,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
         if (onStartLive) onStartLive(data.session);
         return;
       }
-    } catch (err) {}
+    } catch (err) { }
 
     if (onStartLive) onStartLive(targetSession);
   };
@@ -573,7 +817,8 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
     socket.on('sessions_updated', ({ liveSession: nextLive, upcomingSessions: nextUpcoming }) => {
       setLiveSession(nextLive || null);
       setIsBroadcasting(Boolean(nextLive));
-      setUpcomingSessions(Array.isArray(nextUpcoming) ? nextUpcoming : []);
+      setUpcomingSessions(sortSessionsNewestFirst(nextUpcoming));
+      setIsSessionsLoading(false);
     });
 
     // Also poll every 2.5 seconds for guaranteed delivery across networks
@@ -587,7 +832,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
             setPendingJoinRequests(data.pendingRequests);
           }
         }
-      } catch (err) {}
+      } catch (err) { }
       try {
         const resH = await fetch(`${apiBase}/api/sessions/${activeRoomId}/hand-raises`);
         if (resH.ok) {
@@ -602,7 +847,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
             setRaisedHands(map);
           }
         }
-      } catch (err) {}
+      } catch (err) { }
     };
 
     fetchRequests();
@@ -636,7 +881,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ studentId, approved }),
       });
-    } catch (e) {}
+    } catch (e) { }
   };
 
   useEffect(() => {
@@ -647,33 +892,35 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
         if (res.ok && data.success) {
           setLiveSession(data.liveSession || null);
           setIsBroadcasting(Boolean(data.liveSession));
-          setUpcomingSessions(
-            Array.isArray(data.upcomingSessions) ? data.upcomingSessions : []
-          );
+          setUpcomingSessions(sortSessionsNewestFirst(data.upcomingSessions));
         }
-      } catch (err) { }
+      } catch (err) { } finally {
+        setIsSessionsLoading(false);
+      }
     }
     async function fetchTrainers() {
       try {
         const resT = await fetch(`${apiBase}/api/trainers`);
         const dataT = await resT.json();
         if (resT.ok && dataT.success && Array.isArray(dataT.trainers)) {
-          const avatars = ['/assets/trainer_avatar.jpg', '/assets/avatar_boy.png', '/assets/featured_course_girl.jpg'];
-          const mapped = dataT.trainers.map((t, idx) => ({
+          const mapped = dataT.trainers.map((t) => ({
             trainerId: t.instituteId,
             name: t.name,
             displayName: t.name,
             role: t.specialization || t.courseName || 'Faculty Mentor',
             shortRole: t.courseName || t.specialization || 'Faculty',
-            avatar: avatars[idx % avatars.length],
+            avatar: extractSyncedTrainerAvatar(t),
             phone: t.phone || '',
             email: t.email || '',
           }));
           setFacultyTrainers(mapped);
           if (mapped.length > 0) {
             setScheduleForm((prev) => {
-              const exists = mapped.some((m) => m.trainerId === prev.trainerId);
-              if (exists) return prev;
+              const matched = mapped.find((m) => m.trainerId === prev.trainerId);
+              if (matched) {
+                if (prev.trainerAvatar === matched.avatar) return prev;
+                return { ...prev, trainerAvatar: matched.avatar };
+              }
               return {
                 ...prev,
                 trainerId: mapped[0].trainerId,
@@ -795,7 +1042,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
     setNotesList((prev) => prev.filter((n) => n.noteId !== noteId));
     try {
       await fetch(`${apiBase}/api/notes/${noteId}`, { method: 'DELETE' });
-    } catch (err) {}
+    } catch (err) { }
     showToast('Note deleted.');
   };
 
@@ -857,16 +1104,15 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
               <button
                 type="button"
                 onClick={() => setActiveNav('profile')}
-                className="w-10 h-10 rounded-full overflow-hidden border-2 border-white shadow-xs ring-2 ring-slate-100 shrink-0 active:scale-95 transition-transform cursor-pointer"
+                className="w-10 h-10 rounded-full overflow-hidden border-2 border-white bg-slate-100 shadow-xs ring-2 ring-slate-100 shrink-0 active:scale-95 transition-transform cursor-pointer flex items-center justify-center"
                 title="Trainer Profile"
               >
-                <img
-                  src={trainerProfile.avatarUrl || '/assets/trainer_avatar.jpg'}
-                  alt={trainerProfile.name}
-                  className="w-full h-full object-cover"
-                  onError={(e) => {
-                    e.target.src = '/assets/trainer_avatar.jpg';
-                  }}
+                <TrainerAvatarContent
+                  avatarUrl={trainerProfile.avatarUrl}
+                  altName={trainerProfile.name}
+                  hasError={avatarLoadError}
+                  onError={() => setAvatarLoadError(true)}
+                  iconSize={19}
                 />
               </button>
             </div>
@@ -1024,14 +1270,14 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
               {/* Center Large Circular Avatar with Soft Ring & Camera Button */}
               <div className="flex items-center justify-center">
                 <div className="relative">
-                  <div className="w-28 h-28 rounded-full border-4 border-white shadow-xl bg-pink-50 overflow-hidden ring-4 ring-pink-100/70">
-                    <img
-                      src={trainerProfile.avatarUrl || '/assets/trainer_avatar.jpg'}
-                      alt={trainerProfile.name}
-                      className="w-full h-full object-cover"
-                      onError={(e) => {
-                        e.target.src = '/assets/trainer_avatar.jpg';
-                      }}
+                  <div className="w-28 h-28 rounded-full border-4 border-white shadow-xl bg-slate-100 overflow-hidden ring-4 ring-slate-200/70 flex items-center justify-center">
+                    <TrainerAvatarContent
+                      avatarUrl={trainerProfile.avatarUrl}
+                      altName={trainerProfile.name}
+                      hasError={avatarLoadError}
+                      onError={() => setAvatarLoadError(true)}
+                      iconSize={46}
+                      iconClassName="stroke-[1.75]"
                     />
                   </div>
                   {/* Camera edit button to change photo */}
@@ -1061,68 +1307,6 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                     <FiCheckCircle size={10} className="text-emerald-600" />
                     Verified Faculty
                   </span>
-                </div>
-              </div>
-
-              {/* 4. Bento Grid (Exact Hierarchy and Layout from Reference Image) */}
-              <div className="grid grid-cols-2 gap-3 mt-6 pt-5 border-t border-slate-100">
-                {/* Left Tall Card */}
-                <div className="bg-slate-50/80 rounded-[26px] p-4 border border-slate-200/50 flex flex-col justify-between">
-                  <div>
-                    <div className="text-2xl font-black text-slate-900 leading-none">
-                      {trainerProfile.rank || '#1'}
-                    </div>
-                    <div className="text-[11px] font-bold text-slate-400 mt-1">
-                      # In rating
-                    </div>
-
-                    <div className="text-xl font-black text-slate-900 mt-4 leading-none">
-                      98%
-                    </div>
-                    <div className="text-[11px] font-bold text-slate-400 mt-1">
-                      Completed
-                    </div>
-                  </div>
-
-                  {/* Celebratory Achievement Podium Icon */}
-                  <div className="mt-4 pt-3 flex items-center justify-center">
-                    <div className="w-14 h-14 rounded-2xl bg-amber-100/70 border border-amber-200 flex items-center justify-center shadow-xs">
-                      <FiAward size={28} className="text-amber-600" />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Right Stacked Cards */}
-                <div className="flex flex-col gap-3">
-                  {/* Right Top Card */}
-                  <div className="bg-slate-50/80 rounded-[26px] p-4 border border-slate-200/50">
-                    <div className="text-2xl font-black text-slate-900 leading-none">
-                      {trainerProfile.studentsCount}
-                    </div>
-                    <div className="text-[11px] font-bold text-slate-400 mt-1 leading-snug">
-                      Avg students per batch
-                    </div>
-                  </div>
-
-                  {/* Right Bottom Coral/Orange CTA Card (Matching "Start workout" in Reference Image) */}
-                  <button
-                    type="button"
-                    onClick={() => setActiveNav('studio')}
-                    className="flex-1 bg-gradient-to-br from-[#FF5E3A] to-[#FF3B30] text-white rounded-[26px] p-4 shadow-lg shadow-orange-500/25 active:scale-95 transition-all text-left flex flex-col justify-between cursor-pointer"
-                  >
-                    <div>
-                      <div className="text-base font-black text-white leading-tight">
-                        Start live class
-                      </div>
-                      <div className="text-[10px] font-semibold text-white/80 mt-0.5">
-                        Broadcast studio
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1 text-xs font-bold text-white mt-3 bg-white/20 backdrop-blur-xs w-fit px-2.5 py-0.5 rounded-full">
-                      <span>Go Live</span>
-                      <span>→</span>
-                    </div>
-                  </button>
                 </div>
               </div>
             </div>
@@ -1299,37 +1483,36 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                 No faculty trainers found in database.
               </div>
             ) : (
-            <div className={`grid ${facultyTrainers.length === 1 ? 'grid-cols-1' : facultyTrainers.length === 2 ? 'grid-cols-2' : 'grid-cols-3'} gap-2`}>
-              {facultyTrainers.map((trn) => {
-                const isSelected = selectedFacultyFilter === trn.trainerId;
-                return (
-                  <div
-                    key={trn.trainerId}
-                    onClick={() => setSelectedFacultyFilter(isSelected ? 'all' : trn.trainerId)}
-                    className={`bg-white rounded-[20px] p-3 border transition-all cursor-pointer flex flex-col justify-between text-center ${
-                      isSelected
-                        ? 'border-[#005FE6] ring-2 ring-blue-500/20 shadow-md bg-blue-50/20'
-                        : 'border-slate-100 shadow-xs hover:border-slate-300'
-                    }`}
-                  >
-                    <div className="w-10 h-10 rounded-full overflow-hidden mx-auto border-2 border-white shadow-xs">
-                      <img src={trn.avatar} alt={trn.name} className="w-full h-full object-cover" />
-                    </div>
-                    <div className="mt-2">
-                      <div className="text-[11px] font-black text-slate-900 truncate">
-                        {trn.name}
+              <div className={`grid ${facultyTrainers.length === 1 ? 'grid-cols-1' : facultyTrainers.length === 2 ? 'grid-cols-2' : 'grid-cols-3'} gap-2`}>
+                {facultyTrainers.map((trn) => {
+                  const isSelected = selectedFacultyFilter === trn.trainerId;
+                  return (
+                    <div
+                      key={trn.trainerId}
+                      onClick={() => setSelectedFacultyFilter(isSelected ? 'all' : trn.trainerId)}
+                      className={`bg-white rounded-[20px] p-3 border transition-all cursor-pointer flex flex-col justify-between text-center ${isSelected
+                          ? 'border-[#005FE6] ring-2 ring-blue-500/20 shadow-md bg-blue-50/20'
+                          : 'border-slate-100 shadow-xs hover:border-slate-300'
+                        }`}
+                    >
+                      <div className="w-10 h-10 rounded-full overflow-hidden mx-auto border-2 border-white bg-slate-100 shadow-xs flex items-center justify-center">
+                        <TrainerAvatarContent avatarUrl={trn.avatar} altName={trn.name} iconSize={19} />
                       </div>
-                      <div className="text-[9px] font-bold text-slate-400 truncate mt-0.5">
-                        {trn.shortRole}
+                      <div className="mt-2">
+                        <div className="text-[11px] font-black text-slate-900 truncate">
+                          {trn.name}
+                        </div>
+                        <div className="text-[9px] font-bold text-slate-400 truncate mt-0.5">
+                          {trn.shortRole}
+                        </div>
+                      </div>
+                      <div className="mt-2 pt-1.5 border-t border-slate-100 text-[10px] font-extrabold text-[#005FE6]">
+                        {allTimetableSessions.filter((s) => getTrainerIdForSession(s) === trn.trainerId).length} Classes
                       </div>
                     </div>
-                    <div className="mt-2 pt-1.5 border-t border-slate-100 text-[10px] font-extrabold text-[#005FE6]">
-                      {allTimetableSessions.filter((s) => getTrainerIdForSession(s) === trn.trainerId).length} Classes
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
             )}
 
             {/* Faculty Quick Filter Pills */}
@@ -1345,11 +1528,10 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                   key={fac.id}
                   type="button"
                   onClick={() => setSelectedFacultyFilter(fac.id)}
-                  className={`px-3 py-1 rounded-full text-xs font-bold transition-all cursor-pointer shrink-0 ${
-                    selectedFacultyFilter === fac.id
+                  className={`px-3 py-1 rounded-full text-xs font-bold transition-all cursor-pointer shrink-0 ${selectedFacultyFilter === fac.id
                       ? 'bg-[#005FE6] text-white shadow-xs font-black'
                       : 'bg-white text-slate-600 border border-slate-200/70 hover:text-slate-900'
-                  }`}
+                    }`}
                 >
                   {fac.label}
                 </button>
@@ -1375,104 +1557,94 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                   </div>
                 ) : (
                   allTimetableSessions.map((ses, idx) => (
-                  <div
-                    key={ses.sessionId || idx}
-                    className={`bg-white rounded-[24px] p-4 border transition-all shadow-xs ${
-                      ses.status === 'live' ? 'border-blue-400 ring-2 ring-blue-500/10' : 'border-slate-100'
-                    }`}
-                  >
-                    {/* Top row: Timing & Status */}
-                    <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
-                      <div className="flex items-center gap-2">
-                        <div className={`w-2 h-2 rounded-full ${ses.status === 'live' ? 'bg-rose-500 animate-pulse' : 'bg-[#005FE6]'}`} />
-                        <span className="text-xs font-black text-slate-900">
-                          {ses.timeSlot}
-                        </span>
-                      </div>
-                      <span className={`text-[10px] font-black px-2.5 py-0.5 rounded-full ${
-                        ses.status === 'live'
-                          ? 'bg-rose-50 text-rose-600 border border-rose-200 animate-pulse'
-                          : 'bg-blue-50 text-[#005FE6]'
-                      }`}>
-                        {ses.status === 'live' ? '● LIVE NOW' : ses.countdownBadge || 'Scheduled'}
-                      </span>
-                    </div>
-
-                    {/* Middle row: Trainer Info & Class Topic */}
-                    <div className="mt-3 flex items-start gap-3">
-                      <div className="w-12 h-12 rounded-2xl overflow-hidden border border-slate-200 shrink-0 bg-slate-100">
-                        <img
-                          src={
-                            ses.trainerAvatar ||
-                            (ses.trainerName?.includes('Rajesh')
-                              ? '/assets/featured_course_girl.jpg'
-                              : ses.trainerName?.includes('Vikram')
-                              ? '/assets/art_digital_marketing_3d.png'
-                              : '/assets/trainer_avatar.jpg')
-                          }
-                          alt={ses.trainerName}
-                          className="w-full h-full object-cover"
-                        />
-                      </div>
-
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-1.5 flex-wrap">
+                    <div
+                      key={ses.sessionId || idx}
+                      className={`bg-white rounded-[24px] p-4 border transition-all shadow-xs ${ses.status === 'live' ? 'border-blue-400 ring-2 ring-blue-500/10' : 'border-slate-100'
+                        }`}
+                    >
+                      {/* Top row: Timing & Status */}
+                      <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                        <div className="flex items-center gap-2">
+                          <div className={`w-2 h-2 rounded-full ${ses.status === 'live' ? 'bg-rose-500 animate-pulse' : 'bg-[#005FE6]'}`} />
                           <span className="text-xs font-black text-slate-900">
-                            {ses.trainerName || 'Faculty Mentor'}
-                          </span>
-                          <span className="text-[10px] font-semibold text-slate-400">
-                            • Room: {ses.roomCode}
+                            {ses.timeSlot}
                           </span>
                         </div>
-                        <h4 className="text-sm font-black text-slate-900 leading-snug mt-0.5">
-                          {ses.title}
-                        </h4>
-                        <p className="text-[11px] font-medium text-slate-500 mt-0.5 truncate">
-                          {ses.batch || 'AI & Digital Marketing'}
-                        </p>
+                        <span className={`text-[10px] font-black px-2.5 py-0.5 rounded-full ${ses.status === 'live'
+                            ? 'bg-rose-50 text-rose-600 border border-rose-200 animate-pulse'
+                            : 'bg-blue-50 text-[#005FE6]'
+                          }`}>
+                          {ses.status === 'live' ? '● LIVE NOW' : ses.countdownBadge || 'Scheduled'}
+                        </span>
                       </div>
-                    </div>
 
-                    {/* Bottom Row: Action button */}
-                    <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap">
-                      <span className="text-[10px] font-bold text-[#005FE6]">
-                        {ses.status === 'live'
-                          ? `${liveSession?.joinedCount || 0} Students • ${ses.scheduleBadge || 'Daily Schedule'}`
-                          : ses.scheduleBadge || 'Timetable Confirmed'}
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteSession(ses.sessionId)}
-                          title="Delete scheduled class"
-                          className="p-2 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-600 active:scale-95 transition-all cursor-pointer border border-rose-200/70"
-                        >
-                          <FiTrash2 size={12} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openRescheduleModal(ses)}
-                          className="px-3 py-2 rounded-full bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-[#005FE6] font-bold text-xs active:scale-95 transition-all cursor-pointer flex items-center gap-1 border border-slate-200/70"
-                        >
-                          <FiClock size={12} />
-                          <span>Edit Time</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleStartClassSession(ses)}
-                          className={`px-4 py-2 rounded-full font-black text-xs transition-all cursor-pointer flex items-center gap-1 ${
-                            ses.status === 'live'
-                              ? 'bg-[#005FE6] text-white shadow-md shadow-blue-500/25'
-                              : 'bg-slate-900 hover:bg-black text-white'
-                          }`}
-                        >
-                          <span>{ses.status === 'live' ? 'Enter Room' : 'Start / Host Class'}</span>
-                          <span>→</span>
-                        </button>
+                      {/* Middle row: Trainer Info & Class Topic */}
+                      <div className="mt-3 flex items-start gap-3">
+                        <div className="w-12 h-12 rounded-2xl overflow-hidden border border-slate-200 shrink-0 bg-slate-100 flex items-center justify-center">
+                          <TrainerAvatarContent
+                            avatarUrl={resolveSessionTrainerAvatar(ses)}
+                            altName={ses.trainerName || 'Trainer'}
+                            iconSize={22}
+                          />
+                        </div>
+
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-xs font-black text-slate-900">
+                              {ses.trainerName || 'Faculty Mentor'}
+                            </span>
+                            <span className="text-[10px] font-semibold text-slate-400">
+                              • Room: {ses.roomCode}
+                            </span>
+                          </div>
+                          <h4 className="text-sm font-black text-slate-900 leading-snug mt-0.5">
+                            {ses.title}
+                          </h4>
+                          <p className="text-[11px] font-medium text-slate-500 mt-0.5 truncate">
+                            {ses.batch || 'AI & Digital Marketing'}
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Bottom Row: Action button */}
+                      <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap">
+                        <span className="text-[10px] font-bold text-[#005FE6]">
+                          {ses.status === 'live'
+                            ? `${liveSession?.joinedCount || 0} Students • ${ses.scheduleBadge || 'Daily Schedule'}`
+                            : ses.scheduleBadge || 'Timetable Confirmed'}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSession(ses.sessionId)}
+                            title="Delete scheduled class"
+                            className="p-2 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-600 active:scale-95 transition-all cursor-pointer border border-rose-200/70"
+                          >
+                            <FiTrash2 size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openRescheduleModal(ses)}
+                            className="px-3 py-2 rounded-full bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-[#005FE6] font-bold text-xs active:scale-95 transition-all cursor-pointer flex items-center gap-1 border border-slate-200/70"
+                          >
+                            <FiClock size={12} />
+                            <span>Edit Time</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleStartClassSession(ses)}
+                            className={`px-4 py-2 rounded-full font-black text-xs transition-all cursor-pointer flex items-center gap-1 ${ses.status === 'live'
+                                ? 'bg-[#005FE6] text-white shadow-md shadow-blue-500/25'
+                                : 'bg-slate-900 hover:bg-black text-white'
+                              }`}
+                          >
+                            <span>{ses.status === 'live' ? 'Enter Room' : 'Start / Host Class'}</span>
+                            <span>→</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))
+                  ))
                 )}
               </div>
             </div>
@@ -1493,44 +1665,50 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
               </span>
             </div>
 
-            {/* 1. Hero Blue Banner Card with Crystal Clear Single Mentor (100% Full Head & Body Visible on All Screens) */}
-            <div className="relative rounded-[28px] p-5 sm:p-7 md:p-8 bg-gradient-to-r from-[#003882] via-[#004DAF] to-[#0A5CD6] text-white shadow-xl shadow-blue-900/30 overflow-hidden min-h-[210px] sm:min-h-[250px] md:min-h-[275px] flex flex-col justify-between">
-              {/* Custom Mentor Photo on Right Side - 100% Transparent PNG with Studio Drop Shadow */}
-              <div className="absolute right-0 top-0 bottom-0 h-full w-full sm:w-[65%] md:w-[55%] flex items-end justify-end pointer-events-none select-none overflow-hidden">
-                <img
-                  src="/assets/mentor_custom.png"
-                  alt="Faculty Mentor"
-                  className="h-full w-auto max-w-none object-contain object-right-bottom pointer-events-none select-none drop-shadow-2xl"
-                  onError={(e) => {
-                    e.target.src = '/assets/trainer_avatar.jpg';
-                  }}
-                />
-              </div>
-              {/* Left-only Gradient Overlay for text contrast */}
-              <div className="absolute inset-y-0 left-0 w-3/4 sm:w-3/5 md:w-1/2 bg-gradient-to-r from-[#003882] via-[#003882]/85 to-transparent pointer-events-none z-5" />
+            {/* 1. Hero Blue Banner Card with Cutout Image (No Old Default Flash on Reload) */}
+            {(() => {
+              const nextScheduled = !liveSession && upcomingSessions.length > 0 ? upcomingSessions[0] : null;
+              const heroSession = liveSession || nextScheduled;
+              const heroBannerSrc = heroSession?.bannerImage
+                ? normalizeAssetUrl(heroSession.bannerImage, '')
+                : '';
+              const heroTrainerName = heroSession?.trainerName || trainerProfile.name || 'Faculty Mentor';
 
-              {/* Left Side Content: Clean, concise & uncluttered */}
-              {(() => {
-                const nextScheduled = !liveSession && upcomingSessions.length > 0 ? upcomingSessions[0] : null;
+              if (isSessionsLoading && !heroSession) {
                 return (
-                  <div className="relative z-10 max-w-[62%] sm:max-w-[55%] md:max-w-[50%] space-y-2.5 sm:space-y-3">
+                  <div className="relative rounded-[28px] bg-gradient-to-r from-[#003882] via-[#004DAF] to-[#0A5CD6] text-white shadow-xl shadow-blue-900/30 overflow-hidden min-h-[195px] sm:min-h-[245px] md:min-h-[270px] flex items-stretch justify-between gap-4 p-5 sm:p-8 animate-pulse">
+                    <div className="flex-1 flex flex-col justify-center space-y-3">
+                      <div className="w-32 h-5 rounded-full bg-white/20" />
+                      <div className="w-48 sm:w-64 h-7 rounded-xl bg-white/25" />
+                      <div className="w-40 sm:w-56 h-4 rounded-lg bg-white/15" />
+                      <div className="flex gap-2 pt-2">
+                        <div className="w-28 h-9 rounded-full bg-white/30" />
+                        <div className="w-24 h-9 rounded-full bg-white/15" />
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
+
+              return (
+                <div className="relative rounded-[28px] bg-gradient-to-r from-[#003882] via-[#004DAF] to-[#0A5CD6] text-white shadow-xl shadow-blue-900/30 overflow-hidden min-h-[195px] sm:min-h-[245px] md:min-h-[270px] flex items-stretch justify-between gap-2 sm:gap-4">
+                  <div className="relative z-10 flex-1 min-w-0 p-4 sm:p-7 md:p-8 flex flex-col justify-center space-y-2.5 sm:space-y-3">
                     <div className="flex items-center gap-2 flex-wrap">
                       <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/20 text-[10px] font-black uppercase tracking-wider text-white backdrop-blur-xs">
                         <span
-                          className={`w-1.5 h-1.5 rounded-full ${
-                            liveSession
+                          className={`w-1.5 h-1.5 rounded-full ${liveSession
                               ? 'bg-rose-400 animate-pulse'
                               : nextScheduled
-                              ? 'bg-emerald-400'
-                              : 'bg-slate-300'
-                          }`}
+                                ? 'bg-emerald-400'
+                                : 'bg-slate-300'
+                            }`}
                         />
                         <span>
                           {liveSession
                             ? 'Live Now'
                             : nextScheduled
-                            ? nextScheduled.scheduleBadge || 'Scheduled'
-                            : 'No Live Class'}
+                              ? nextScheduled.scheduleBadge || 'Scheduled'
+                              : 'No Live Class'}
                         </span>
                       </div>
                       {pendingJoinRequests.length > 0 && (
@@ -1542,30 +1720,29 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                     </div>
 
                     <div>
-                      <h3 className="text-base sm:text-xl md:text-2xl font-black text-white leading-tight tracking-tight line-clamp-2">
+                      <h3 className="text-sm sm:text-xl md:text-2xl font-black text-white leading-tight tracking-tight">
                         {liveSession
                           ? liveSession.title
                           : nextScheduled
-                          ? nextScheduled.title
-                          : 'No Live Class Scheduled'}
+                            ? nextScheduled.title
+                            : 'No Live Class Scheduled'}
                       </h3>
-                      <p className="text-xs sm:text-sm font-semibold text-blue-100/90 mt-1 truncate">
+                      <p className="text-[11px] sm:text-sm font-semibold text-blue-100/90 mt-1 leading-snug">
                         {liveSession
                           ? `${liveSession.batch || 'AI & Digital Marketing'} • ${liveSession.joinedCount || 0} Active`
                           : nextScheduled
-                          ? `${nextScheduled.timeSlot || 'Scheduled'} • ${nextScheduled.trainerName || trainerProfile.name}`
-                          : 'Tap + Schedule to create a real class'}
+                            ? `${nextScheduled.timeSlot || 'Scheduled'} • ${nextScheduled.trainerName || trainerProfile.name}`
+                            : 'Tap + Schedule to create a real class'}
                       </p>
                     </div>
 
-                    {/* Primary Action Button: White pill */}
-                    <div className="pt-1.5 sm:pt-2 flex items-center gap-2 flex-wrap">
+                    <div className="pt-1 sm:pt-2 flex items-center gap-2 flex-wrap">
                       {liveSession ? (
                         <>
                           <button
                             type="button"
                             onClick={() => handleStartClassSession(liveSession)}
-                            className="px-4 sm:px-5 py-2 sm:py-2.5 rounded-full bg-white text-slate-900 font-black text-xs sm:text-sm shadow-md hover:bg-slate-50 active:scale-95 transition-all cursor-pointer inline-flex items-center gap-1.5"
+                            className="px-3.5 sm:px-5 py-2 sm:py-2.5 rounded-full bg-white text-slate-900 font-black text-[11px] sm:text-sm shadow-md hover:bg-slate-50 active:scale-95 transition-all cursor-pointer inline-flex items-center gap-1.5"
                           >
                             <span>Enter Live Class</span>
                             <span>→</span>
@@ -1583,15 +1760,23 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                           <button
                             type="button"
                             onClick={() => handleStartClassSession(nextScheduled)}
-                            className="px-4 sm:px-5 py-2 sm:py-2.5 rounded-full bg-white text-slate-900 font-black text-xs sm:text-sm shadow-md hover:bg-slate-50 active:scale-95 transition-all cursor-pointer inline-flex items-center gap-1.5"
+                            className="px-3.5 sm:px-5 py-2 sm:py-2.5 rounded-full bg-white text-slate-900 font-black text-[11px] sm:text-sm shadow-md hover:bg-slate-50 active:scale-95 transition-all cursor-pointer inline-flex items-center gap-1.5"
                           >
                             <span>Start Class</span>
                             <span>→</span>
                           </button>
                           <button
                             type="button"
+                            onClick={() => openRescheduleModal(nextScheduled)}
+                            className="px-3.5 py-2 rounded-full bg-white/15 hover:bg-white/25 text-white font-bold text-[11px] sm:text-xs border border-white/25 active:scale-95 transition-all cursor-pointer inline-flex items-center gap-1"
+                          >
+                            <FiEdit3 size={12} />
+                            <span>Edit Card</span>
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => setIsScheduleModalOpen(true)}
-                            className="px-3.5 py-2 rounded-full bg-white/15 hover:bg-white/25 text-white font-bold text-xs border border-white/25 active:scale-95 transition-all cursor-pointer"
+                            className="px-3.5 py-2 rounded-full bg-white/15 hover:bg-white/25 text-white font-bold text-[11px] sm:text-xs border border-white/25 active:scale-95 transition-all cursor-pointer"
                           >
                             + Schedule
                           </button>
@@ -1600,7 +1785,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                         <button
                           type="button"
                           onClick={() => setIsScheduleModalOpen(true)}
-                          className="px-4 sm:px-5 py-2 sm:py-2.5 rounded-full bg-white text-slate-900 font-black text-xs sm:text-sm shadow-md hover:bg-slate-50 active:scale-95 transition-all cursor-pointer inline-flex items-center gap-1.5"
+                          className="px-3.5 sm:px-5 py-2 sm:py-2.5 rounded-full bg-white text-slate-900 font-black text-[11px] sm:text-sm shadow-md hover:bg-slate-50 active:scale-95 transition-all cursor-pointer inline-flex items-center gap-1.5"
                         >
                           <span>+ Schedule Class</span>
                           <span>→</span>
@@ -1608,9 +1793,24 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                       )}
                     </div>
                   </div>
-                );
-              })()}
-            </div>
+
+                  <div className="w-[38%] sm:w-[40%] md:w-[34%] max-w-[260px] flex items-end justify-end pr-1 sm:pr-4 pt-3 shrink-0 pointer-events-none select-none overflow-hidden">
+                    {heroBannerSrc && !heroBannerError ? (
+                      <img
+                        src={heroBannerSrc}
+                        alt={heroTrainerName}
+                        className="w-full max-h-[185px] sm:max-h-[235px] md:max-h-[260px] object-contain object-bottom pointer-events-none select-none drop-shadow-2xl"
+                        onError={() => setHeroBannerError(true)}
+                      />
+                    ) : (
+                      <div className="w-24 h-24 sm:w-32 sm:h-32 md:w-36 md:h-36 mb-4 sm:mb-6 mr-2 sm:mr-4 rounded-full bg-white/10 border-2 border-white/20 flex items-center justify-center text-white/75">
+                        <FiUser size={44} className="stroke-[1.6]" />
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* 2. Today & Tomorrow Scheduled Classes Section */}
             <div className="space-y-3 pb-6">
@@ -1631,11 +1831,10 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                       key={tab}
                       type="button"
                       onClick={() => setSelectedFilterTab(tab)}
-                      className={`px-3 py-1 rounded-full text-xs font-bold transition-all cursor-pointer ${
-                        selectedFilterTab === tab
+                      className={`px-3 py-1 rounded-full text-xs font-bold transition-all cursor-pointer ${selectedFilterTab === tab
                           ? 'bg-[#005FE6] text-white shadow-xs font-black'
                           : 'text-slate-500 hover:text-slate-800'
-                      }`}
+                        }`}
                     >
                       {tab}
                     </button>
@@ -1650,87 +1849,84 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                   <p className="text-xs text-slate-400 mt-1">Tap + Schedule in the bottom bar to add a class.</p>
                 </div>
               ) : (
-              <div className="grid grid-cols-2 gap-3">
-                {filteredUpcomingSessions.map((ses) => (
-                  <div
-                    key={ses.sessionId}
-                    className="bg-white rounded-[26px] p-3.5 border border-slate-100 shadow-sm flex flex-col justify-between relative overflow-hidden group hover:shadow-md transition-all"
-                  >
-                    {/* Trainer Badge on top of Card (Full Width - Clean & Uncut) */}
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <div className="w-5 h-5 rounded-full overflow-hidden border border-slate-200 shrink-0">
-                        <img
-                          src={
-                            ses.trainerAvatar ||
-                            (ses.trainerName?.includes('Rajesh')
-                              ? '/assets/featured_course_girl.jpg'
-                              : ses.trainerName?.includes('Vikram')
-                              ? '/assets/avatar_boy.png'
-                              : '/assets/trainer_avatar.jpg')
-                          }
-                          alt={ses.trainerName || 'Trainer'}
-                          className="w-full h-full object-cover"
-                        />
-                      </div>
-                      <span className="text-[11px] font-black text-slate-800 truncate">
-                        {ses.trainerName || (ses.title?.includes('SEO') ? 'Vikram Mehta' : ses.title?.includes('Google') ? 'Rajesh Verma' : 'Prof. Neha Sharma')}
-                      </span>
-                    </div>
-
-                    {/* Mentor Photo - Proper Height & Face Alignment with Badges */}
-                    <div className="my-2.5 w-full h-32 sm:h-40 rounded-2xl overflow-hidden bg-slate-100 flex items-center justify-center relative">
-                      <img
-                        src={ses.avatar || '/assets/featured_course_girl.jpg'}
-                        alt={ses.title}
-                        className={`w-full h-full ${
-                          ses.avatar?.endsWith('.png') ? 'object-contain object-bottom p-2' : 'object-cover object-[center_18%]'
-                        } group-hover:scale-105 transition-transform duration-300`}
-                        onError={(e) => {
-                          e.target.src = '/assets/trainer_avatar.jpg';
-                        }}
-                      />
-                      {/* Top Right Status Badge */}
-                      <div className="absolute top-1.5 right-1.5 px-2 py-0.5 rounded-full bg-blue-600/90 backdrop-blur-xs text-[9px] font-black text-white shadow-xs">
-                        {ses.countdownBadge || (ses.dayCategory === 'today' ? 'Today' : 'Tomorrow')}
-                      </div>
-                      {/* Bottom Left Room Code */}
-                      <div className="absolute bottom-1.5 left-1.5 px-2 py-0.5 rounded-md bg-black/60 backdrop-blur-xs text-[9px] font-bold text-white">
-                        {ses.roomCode || 'RW-CLASS'}
-                      </div>
-                    </div>
-
-                    {/* Name & Time */}
-                    <div className="space-y-1">
-                      <h4 className="text-xs font-black text-slate-900 leading-snug line-clamp-2">
-                        {ses.title}
-                      </h4>
-                      <div className="flex items-center justify-between gap-1.5">
-                        <div className="flex items-center gap-1 text-[10px] font-bold text-blue-700 min-w-0">
-                          <FiClock size={11} className="shrink-0 text-blue-500" />
-                          <span className="truncate">{ses.timeSlot}</span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => openRescheduleModal(ses)}
-                          className="px-2 py-0.5 rounded-full bg-slate-100 hover:bg-blue-50 text-slate-600 hover:text-[#005FE6] text-[9px] font-bold shrink-0 cursor-pointer"
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                  {filteredUpcomingSessions.map((ses) => {
+                    const rawCardSrc = ses.bannerImage || ses.avatar;
+                    const cardImg = normalizeAssetUrl(rawCardSrc, './assets/featured_course_girl.jpg');
+                    const isCutoutPng =
+                      Boolean(ses.bannerImage) ||
+                      cardImg.toLowerCase().endsWith('.png') ||
+                      cardImg.toLowerCase().startsWith('data:image/png');
+                    return (
+                      <div
+                        key={ses.sessionId}
+                        className="w-full max-w-[440px] bg-white rounded-[26px] p-3.5 border border-slate-100 shadow-sm flex items-stretch gap-3.5 relative overflow-hidden group hover:shadow-md transition-all min-h-[195px] sm:min-h-[210px]"
+                      >
+                        {/* Left Side: Cutout / Course Image */}
+                        <div
+                          className={`w-28 sm:w-32 rounded-2xl overflow-hidden flex items-center justify-center relative shrink-0 ${isCutoutPng ? 'bg-gradient-to-br from-[#003882] to-[#0A5CD6]' : 'bg-slate-100'
+                            }`}
                         >
-                          Edit Time
-                        </button>
-                      </div>
-                    </div>
+                          <img
+                            src={cardImg}
+                            alt={ses.title}
+                            className={`w-full h-full ${isCutoutPng ? 'object-contain object-bottom pt-2' : 'object-cover object-[center_18%]'
+                              } group-hover:scale-105 transition-transform duration-300`}
+                            onError={(e) => {
+                              e.currentTarget.src = './assets/trainer_avatar.jpg';
+                            }}
+                          />
+                          <div className="absolute bottom-2 left-2 px-2 py-0.5 rounded-md bg-black/65 backdrop-blur-xs text-[10px] font-bold text-white">
+                            {ses.roomCode || 'RW-CLASS'}
+                          </div>
+                        </div>
 
-                    {/* Vibrant Blue Rounded Pill Action Button */}
-                    <button
-                      type="button"
-                      onClick={() => handleStartClassSession(ses)}
-                      className="mt-3 w-full py-2 rounded-full bg-[#2F80ED] text-white font-black text-xs shadow-md shadow-blue-500/20 active:scale-95 transition-all flex items-center justify-center gap-1 cursor-pointer hover:bg-[#005FE6]"
-                    >
-                      <span>Start Class</span>
-                      <span>→</span>
-                    </button>
-                  </div>
-                ))}
-              </div>
+                        {/* Right Side: Trainer Name, Class Name, Time & Start CTA */}
+                        <div className="flex-1 min-w-0 flex flex-col justify-between py-0.5">
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                              <span className="text-[11px] font-black text-slate-800 truncate min-w-0">
+                                {ses.trainerName || 'Prof. Neha Sharma'}
+                              </span>
+                              <span className="px-2 py-0.5 rounded-full bg-blue-600/90 text-[9px] font-black text-white shadow-2xs shrink-0">
+                                {ses.countdownBadge || (ses.dayCategory === 'today' ? 'Today' : 'Tomorrow')}
+                              </span>
+                            </div>
+
+                            <div className="space-y-1">
+                              <h4 className="text-sm sm:text-base font-black text-slate-900 leading-snug line-clamp-2">
+                                {ses.title}
+                              </h4>
+                              <div className="flex items-center gap-1 text-[11px] font-bold text-blue-700 min-w-0">
+                                <FiClock size={11} className="shrink-0 text-blue-500" />
+                                <span className="truncate">{ses.timeSlot}</span>
+                              </div>
+                              <div className="pt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => openRescheduleModal(ses)}
+                                  className="px-2.5 py-0.5 rounded-full bg-slate-100 hover:bg-blue-50 text-slate-600 hover:text-[#005FE6] text-[10px] font-bold cursor-pointer transition-colors"
+                                  title="Change Class Time"
+                                >
+                                  Edit Time
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => handleStartClassSession(ses)}
+                            className="mt-3 w-full py-2.5 rounded-full bg-[#2F80ED] hover:bg-[#005FE6] text-white font-black text-xs shadow-md shadow-blue-500/20 active:scale-95 transition-all flex items-center justify-center gap-1 cursor-pointer"
+                          >
+                            <span>Start Class</span>
+                            <span>→</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               )}
             </div>
           </div>
@@ -1780,12 +1976,15 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
             className={`flex flex-col items-center gap-0.5 transition-all cursor-pointer ${activeNav === 'profile' ? 'text-[#005FE6]' : 'text-slate-400 hover:text-slate-600'
               }`}
           >
-            <div className={`w-6 h-6 rounded-full overflow-hidden border ${activeNav === 'profile' ? 'border-[#005FE6] ring-2 ring-blue-300' : 'border-slate-300'
+            <div className={`w-6 h-6 rounded-full overflow-hidden border bg-slate-100 flex items-center justify-center ${activeNav === 'profile' ? 'border-[#005FE6] ring-2 ring-blue-300' : 'border-slate-300'
               }`}>
-              <img
-                src={trainerProfile.avatarUrl || '/assets/trainer_avatar.jpg'}
-                alt="Profile"
-                className="w-full h-full object-cover"
+              <TrainerAvatarContent
+                avatarUrl={trainerProfile.avatarUrl}
+                altName="Profile"
+                hasError={avatarLoadError}
+                onError={() => setAvatarLoadError(true)}
+                iconSize={13}
+                bgClassName="bg-slate-100 text-slate-500"
               />
             </div>
             <span className="text-[10px] font-bold">Profile</span>
@@ -1801,7 +2000,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-white w-full sm:max-w-md rounded-t-[32px] sm:rounded-[32px] p-6 space-y-4 shadow-2xl"
+            className="bg-white w-full sm:max-w-md rounded-t-[32px] sm:rounded-[32px] p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto"
           >
             {/* Header: "+ Schedule New Class Session" and "✕" */}
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
@@ -1843,14 +2042,13 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                             trainerAvatar: trn.avatar,
                           }))
                         }
-                        className={`p-2.5 rounded-2xl border text-center transition-all cursor-pointer flex flex-col items-center justify-between ${
-                          isSelected
+                        className={`p-2.5 rounded-2xl border text-center transition-all cursor-pointer flex flex-col items-center justify-between ${isSelected
                             ? 'border-[#005FE6] bg-blue-50/50 ring-2 ring-blue-500/20 shadow-xs'
                             : 'border-slate-200 bg-white hover:bg-slate-50'
-                        }`}
+                          }`}
                       >
-                        <div className="w-8 h-8 rounded-full overflow-hidden border border-slate-200 shrink-0">
-                          <img src={trn.avatar} alt={trn.name} className="w-full h-full object-cover" />
+                        <div className="w-8 h-8 rounded-full overflow-hidden border border-slate-200 bg-slate-100 shrink-0 flex items-center justify-center">
+                          <TrainerAvatarContent avatarUrl={trn.avatar} altName={trn.name} iconSize={15} />
                         </div>
                         <div className="text-[10px] font-black text-slate-900 truncate mt-1.5 w-full">
                           {trn.name}
@@ -1947,9 +2145,8 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                           endTime: addMinutesTo24h(t, diffMinutes24h(prev.startTime, prev.endTime)),
                         }))
                       }
-                      className={`px-2.5 py-1 rounded-full text-[10px] font-bold cursor-pointer ${
-                        scheduleForm.startTime === t ? 'bg-[#005FE6] text-white' : 'bg-slate-100 text-slate-600'
-                      }`}
+                      className={`px-2.5 py-1 rounded-full text-[10px] font-bold cursor-pointer ${scheduleForm.startTime === t ? 'bg-[#005FE6] text-white' : 'bg-slate-100 text-slate-600'
+                        }`}
                     >
                       {to12h(t)}
                     </button>
@@ -1971,11 +2168,10 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                         key={d}
                         type="button"
                         onClick={() => setScheduleForm((prev) => ({ ...prev, durationDays: d }))}
-                        className={`px-2.5 py-1.5 rounded-full text-[10px] font-extrabold cursor-pointer transition-all ${
-                          Number(scheduleForm.durationDays) === d
+                        className={`px-2.5 py-1.5 rounded-full text-[10px] font-extrabold cursor-pointer transition-all ${Number(scheduleForm.durationDays) === d
                             ? 'bg-[#005FE6] text-white shadow-xs'
                             : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                        }`}
+                          }`}
                       >
                         {d === 1 ? '1 Day' : `${d} Days`}
                       </button>
@@ -2010,6 +2206,16 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                 </div>
               </div>
 
+              <HeroCutoutPicker
+                bannerImage={scheduleForm.bannerImage}
+                onUpload={(e) =>
+                  handleBannerCutoutUpload(e, (url) =>
+                    setScheduleForm((prev) => ({ ...prev, bannerImage: url }))
+                  )
+                }
+                onReset={() => setScheduleForm((prev) => ({ ...prev, bannerImage: '' }))}
+              />
+
               {/* Action Button: Publish to Student Timetable (App Royal Blue Theme, NOT GREEN) */}
               <button
                 type="submit"
@@ -2030,7 +2236,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-white w-full sm:max-w-md rounded-t-[32px] sm:rounded-[32px] p-6 space-y-4 shadow-2xl"
+            className="bg-white w-full sm:max-w-md rounded-t-[32px] sm:rounded-[32px] p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -2122,9 +2328,8 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                           endTime: addMinutesTo24h(t, diffMinutes24h(prev.startTime, prev.endTime)),
                         }))
                       }
-                      className={`px-2.5 py-1 rounded-full text-[10px] font-bold cursor-pointer ${
-                        rescheduleForm.startTime === t ? 'bg-[#005FE6] text-white' : 'bg-slate-100 text-slate-600'
-                      }`}
+                      className={`px-2.5 py-1 rounded-full text-[10px] font-bold cursor-pointer ${rescheduleForm.startTime === t ? 'bg-[#005FE6] text-white' : 'bg-slate-100 text-slate-600'
+                        }`}
                     >
                       {to12h(t)}
                     </button>
@@ -2136,6 +2341,16 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                 <span>New Timing:</span>
                 <span>{buildFormattedTimeSlot(rescheduleForm.day, rescheduleForm.startTime, rescheduleForm.endTime).timeSlot}</span>
               </div>
+
+              <HeroCutoutPicker
+                bannerImage={rescheduleForm.bannerImage}
+                onUpload={(e) =>
+                  handleBannerCutoutUpload(e, (url) =>
+                    setRescheduleForm((prev) => ({ ...prev, bannerImage: url }))
+                  )
+                }
+                onReset={() => setRescheduleForm((prev) => ({ ...prev, bannerImage: '' }))}
+              />
 
               <div className="flex items-center gap-2.5 pt-1">
                 <button
@@ -2179,6 +2394,17 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
             <div className="space-y-2">
               <label className="text-xs font-bold text-slate-700">Choose Profile Avatar</label>
               <div className="flex items-center gap-3 overflow-x-auto pb-1 pt-1 no-scrollbar">
+                <button
+                  type="button"
+                  onClick={() => setEditForm((prev) => ({ ...prev, avatarUrl: '' }))}
+                  title="Default / Admin Panel Sync"
+                  className={`w-14 h-14 rounded-full border-2 overflow-hidden shrink-0 transition-all cursor-pointer bg-slate-100 text-slate-400 flex items-center justify-center ${!editForm.avatarUrl
+                      ? 'border-blue-500 scale-105 shadow-md ring-2 ring-blue-300'
+                      : 'border-slate-200 opacity-75 hover:opacity-100'
+                    }`}
+                >
+                  <FiUser size={22} />
+                </button>
                 {TRAINER_AVATAR_OPTIONS.map((av) => (
                   <button
                     key={av.id}
