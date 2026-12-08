@@ -49,7 +49,7 @@ public class MainActivity extends Activity {
     private MediaProjectionManager projectionManager;
     private Handler mainHandler;
     private ValueCallback<Uri[]> filePathCallback;
-    private String pendingServerUrl = "http://192.168.31.223:5001";
+    private String pendingServerUrl = "https://backend.rizeworldclasses.in";
     private String pendingRoomId = "SES-LIVE-101";
     private boolean autoMinimizeOnStart = true;
 
@@ -184,7 +184,7 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             e.printStackTrace();
             Toast.makeText(this, "Local asset load error: " + e.getMessage(), Toast.LENGTH_LONG).show();
-            webView.loadUrl("http://10.0.2.2:5001");
+            webView.loadUrl("https://backend.rizeworldclasses.in");
         }
     }
 

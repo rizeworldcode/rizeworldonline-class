@@ -90,7 +90,7 @@ public class ScreenCaptureService extends Service {
     private int currentPenColor = Color.parseColor("#F15A24"); // Rize Orange default
     private boolean isEraserActive = false;
 
-    private String serverUrl = "http://192.168.31.223:5001";
+    private String serverUrl = "https://backend.rizeworldclasses.in";
     private String roomId = "SES-LIVE-101";
     private long lastFrameTime = 0;
     private volatile boolean isUploadingFrame = false;
@@ -258,7 +258,7 @@ public class ScreenCaptureService extends Service {
                     && !passedServer.contains("localhost") && !passedServer.contains("127.0.0.1")) {
                 serverUrl = passedServer;
             } else {
-                serverUrl = "http://192.168.31.223:5001";
+                serverUrl = "https://backend.rizeworldclasses.in";
             }
             if (passedRoom != null && !passedRoom.isEmpty()) {
                 roomId = passedRoom;
@@ -749,6 +749,7 @@ public class ScreenCaptureService extends Service {
     private void resolveHealthyServerAsync() {
         final String[] probeHosts = new String[] {
                 serverUrl,
+                "https://backend.rizeworldclasses.in",
                 "http://192.168.31.223:5001",
                 "http://10.0.2.2:5001"
         };
@@ -788,6 +789,7 @@ public class ScreenCaptureService extends Service {
             public void run() {
                 String[] hosts = new String[] {
                         preferred,
+                        "https://backend.rizeworldclasses.in",
                         "http://192.168.31.223:5001",
                         "http://10.0.2.2:5001"
                 };
@@ -839,6 +841,7 @@ public class ScreenCaptureService extends Service {
                 try {
                     String[] hosts = new String[] {
                             serverUrl,
+                            "https://backend.rizeworldclasses.in",
                             "http://192.168.31.223:5001",
                             "http://10.0.2.2:5001"
                     };
@@ -1054,6 +1057,7 @@ public class ScreenCaptureService extends Service {
             public void run() {
                 String[] hosts = new String[] {
                         serverUrl,
+                        "https://backend.rizeworldclasses.in",
                         "http://192.168.31.223:5001",
                         "http://10.0.2.2:5001"
                 };
@@ -1066,8 +1070,8 @@ public class ScreenCaptureService extends Service {
                         URL url = new URL(h + "/api/sessions/" + roomId + "/audio-chunk");
                         conn = (HttpURLConnection) url.openConnection();
                         conn.setRequestMethod("POST");
-                        conn.setConnectTimeout(600);
-                        conn.setReadTimeout(600);
+                        conn.setConnectTimeout(1500);
+                        conn.setReadTimeout(1500);
                         conn.setDoOutput(true);
                         conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
 

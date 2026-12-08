@@ -1,4 +1,5 @@
-// Smart Backend Host Resolution for Physical Android Phone (LAN IP), Android Emulator (10.0.2.2), and Desktop Web
+// Smart Backend Host Resolution for Live Production Server, Physical Android Phone, Emulator, and Desktop Web
+const PROD_BACKEND_URL = 'https://backend.rizeworldclasses.in';
 const CURRENT_MACHINE_IP = '192.168.31.19';
 const LAN_HOST = `http://${CURRENT_MACHINE_IP}:5001`;
 const LAN_HOST_ALT = 'http://192.168.31.17:5001';
@@ -7,10 +8,10 @@ const EMULATOR_HOST = 'http://10.0.2.2:5001';
 const LOCAL_HOST = 'http://localhost:5001';
 
 const LAN_HOSTS = [
-  LAN_HOST,
-  EMULATOR_HOST,
-  LAN_HOST_ALT,
   LAN_HOST_ALT2,
+  EMULATOR_HOST,
+  LAN_HOST,
+  LAN_HOST_ALT,
 ];
 
 let resolvedBaseUrl = null;
@@ -22,7 +23,7 @@ function isAndroidWebViewEnv() {
   );
 }
 
-async function probeHostHealth(host, timeoutMs = 1500) {
+async function probeHostHealth(host, timeoutMs = 1800) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -39,39 +40,44 @@ export function getInitialApiBase() {
 
   const isAndroidWebView = isAndroidWebViewEnv();
   const saved = localStorage.getItem('rizeworld_api_host');
-  // In Android WebView, ignore stale localhost:5001 (hung adb-reverse) or appassets URL
   if (
     saved &&
     !saved.includes('appassets.androidplatform.net') &&
     (!isAndroidWebView || !saved.includes('localhost')) &&
-    (saved.includes(CURRENT_MACHINE_IP) || saved.includes('localhost') || saved.includes('10.0.2.2'))
+    (saved === PROD_BACKEND_URL ||
+      saved.includes('backend.rizeworldclasses.in') ||
+      saved.includes('192.168.31.223') ||
+      saved.includes(CURRENT_MACHINE_IP) ||
+      saved.includes('localhost') ||
+      saved.includes('10.0.2.2'))
   ) {
     return saved;
   }
 
-  if (!isAndroidWebView && (window.location.protocol === 'http:' || window.location.protocol === 'https:')) {
-    if (window.location.port === '5001') {
-      return window.location.origin;
-    }
-    return `http://${window.location.hostname}:5001`;
-  }
-
-  return LAN_HOST;
+  return PROD_BACKEND_URL;
 }
 
 export async function resolveWorkingApiBase() {
+  try {
+    const prod = await probeHostHealth(PROD_BACKEND_URL, 2000);
+    resolvedBaseUrl = prod;
+    localStorage.setItem('rizeworld_api_host', prod);
+    return prod;
+  } catch (e) {
+    // Fallback to local LAN / emulator hosts if live server is unreachable
+  }
+
   const isAndroidWebView = isAndroidWebViewEnv();
-  const primaryCandidates = isAndroidWebView
+  const fallbackCandidates = isAndroidWebView
     ? LAN_HOSTS
     : [LOCAL_HOST, ...LAN_HOSTS];
 
   try {
-    const fastest = await Promise.any(primaryCandidates.map((h) => probeHostHealth(h, 1500)));
+    const fastest = await Promise.any(fallbackCandidates.map((h) => probeHostHealth(h, 1500)));
     resolvedBaseUrl = fastest;
     localStorage.setItem('rizeworld_api_host', fastest);
     return fastest;
   } catch (e) {
-    // Fallback to LOCAL_HOST last on Android only if LAN & 10.0.2.2 both failed
     if (isAndroidWebView) {
       try {
         const local = await probeHostHealth(LOCAL_HOST, 1000);

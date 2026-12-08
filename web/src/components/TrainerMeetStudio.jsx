@@ -299,11 +299,13 @@ export default function TrainerMeetStudio({
     return `${m}:${s}`;
   };
 
-  const inviteLinkText = `${apiHost?.replace(/^https?:\/\//, '') || '192.168.31.19:5001'}/join/${roomId}`;
+  const cleanInviteHost = (apiHost || 'https://backend.rizeworldclasses.in').replace(/\/+$/, '');
+  const inviteFullUrl = `${cleanInviteHost}/join/${roomId}`;
+  const inviteLinkText = `${cleanInviteHost.replace(/^https?:\/\//, '')}/join/${roomId}`;
 
   const handleCopyInvite = () => {
     if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(`Join RizeWorld Live Class (${roomId}): http://${inviteLinkText}`).catch(() => {});
+      navigator.clipboard.writeText(`Join RizeWorld Live Class (${roomId}): ${inviteFullUrl}`).catch(() => {});
     }
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 2200);
@@ -314,7 +316,7 @@ export default function TrainerMeetStudio({
       try {
         await navigator.share({
           title: classTitle || 'RizeWorld Live Class',
-          text: `Join live class (${roomId}): http://${inviteLinkText}`,
+          text: `Join live class (${roomId}): ${inviteFullUrl}`,
         });
         return;
       } catch (e) {
