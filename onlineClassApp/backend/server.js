@@ -213,8 +213,8 @@ function formatExternalStudentUser(doc, batches = []) {
     latestAdmission?.courses?.length > 0
       ? latestAdmission.courses
       : Array.isArray(studentObj.selected_course_name)
-      ? studentObj.selected_course_name
-      : [];
+        ? studentObj.selected_course_name
+        : [];
   const courseDuration = latestAdmission?.courseDuration || studentObj.course_duration || '';
   const totalFee =
     latestAdmission && typeof latestAdmission.totalFee === 'number'
@@ -478,8 +478,8 @@ function normalizeDynamicSession(rawDoc, todayKey, tomorrowKey) {
         s.status === 'live'
           ? 'LIVE NOW'
           : durDays > 1
-          ? `Daily • ${startLabel}`
-          : `Today • ${startLabel}`;
+            ? `Daily • ${startLabel}`
+            : `Today • ${startLabel}`;
     } else if (s.startDate === tomorrowKey) {
       s.dayCategory = 'tomorrow';
       s.timeSlot = `Tomorrow • ${cleanTimeRange}`;
@@ -513,8 +513,8 @@ async function getActiveSessionsPayload() {
   const rawList = isMongoConnected
     ? await Session.find().sort({ updatedAt: -1, createdAt: -1 }).lean()
     : [...memorySessions].sort(
-        (a, b) => new Date(b.updatedAt || b.createdAt || 0) - new Date(a.updatedAt || a.createdAt || 0)
-      );
+      (a, b) => new Date(b.updatedAt || b.createdAt || 0) - new Date(a.updatedAt || a.createdAt || 0)
+    );
   const todayKey = getLocalDateKey(0);
   const tomorrowKey = getLocalDateKey(1);
 
@@ -1179,8 +1179,8 @@ app.put('/api/sessions/:sessionId/reschedule', async (req, res) => {
         dayCategory === 'tomorrow'
           ? getLocalDateKey(1)
           : dayCategory === 'today'
-          ? getLocalDateKey(0)
-          : existing?.startDate || getLocalDateKey(0);
+            ? getLocalDateKey(0)
+            : existing?.startDate || getLocalDateKey(0);
       dateUpdates = {
         startDate: baseStart,
         endDate: addDaysToDateKey(baseStart, nextDays - 1),
@@ -2056,7 +2056,7 @@ app.post('/api/sessions/:sessionId/audio-chunk', (req, res) => {
       const payload = { pcm: pcmBuf, sr: Number(sr) || 16000, senderId: sId };
       voiceNs.to(targetVoiceRoom).emit('pcm_audio', payload);
       io.to(targetMainRoom).emit('pcm_audio', payload);
-    } catch (e) {}
+    } catch (e) { }
   } else if (audio) {
     const payload = { audio, senderId: sId };
     voiceNs.to(targetVoiceRoom).emit('audio_chunk', payload);
@@ -2917,27 +2917,27 @@ initStore().then(() => {
     console.log(`   • Download Page:  http://${localIp}:${PORT}/download`);
     console.log(`   • Direct APK URL: http://${localIp}:${PORT}/RizeWorldLiveClass.apk`);
 
-    if (process.env.DISABLE_HTTPS !== 'true' && fs.existsSync(certKeyPath) && fs.existsSync(certCrtPath)) {
-      try {
-        const httpsServer = https.createServer(
-          {
-            key: fs.readFileSync(certKeyPath),
-            cert: fs.readFileSync(certCrtPath),
-          },
-          app
-        );
-        httpsServer.on('error', (tlsErr) => {
-          console.warn(`⚠️ HTTPS server skipped on port ${HTTPS_PORT} (${tlsErr.code || 'ERR'}):`, tlsErr.message);
-        });
-        httpsServer.listen(HTTPS_PORT, '0.0.0.0', () => {
-          io.attach(httpsServer);
-          console.log(`🔒 HTTPS Secure Portal running on:`);
-          console.log(`   • Secure Web/PC:  https://${localIp}:${HTTPS_PORT}/pc/`);
-          console.log(`   • Secure Local:   https://localhost:${HTTPS_PORT}/pc/`);
-        });
-      } catch (tlsErr) {
-        console.warn('⚠️ HTTPS server startup skipped:', tlsErr.message);
+      if (process.env.DISABLE_HTTPS !== 'true' && fs.existsSync(certKeyPath) && fs.existsSync(certCrtPath)) {
+        try {
+          const httpsServer = https.createServer(
+            {
+              key: fs.readFileSync(certKeyPath),
+              cert: fs.readFileSync(certCrtPath),
+            },
+            app
+          );
+          httpsServer.on('error', (tlsErr) => {
+            console.warn(`⚠️ HTTPS server skipped on port ${HTTPS_PORT} (${tlsErr.code || 'ERR'}):`, tlsErr.message);
+          });
+          httpsServer.listen(HTTPS_PORT, '0.0.0.0', () => {
+            io.attach(httpsServer);
+            console.log(`🔒 HTTPS Secure Portal running on:`);
+            console.log(`   • Secure Web/PC:  https://${localIp}:${HTTPS_PORT}/pc/`);
+            console.log(`   • Secure Local:   https://localhost:${HTTPS_PORT}/pc/`);
+          });
+        } catch (tlsErr) {
+          console.warn('⚠️ HTTPS server startup skipped:', tlsErr.message);
+        }
       }
-    }
-  });
+    });
 });
