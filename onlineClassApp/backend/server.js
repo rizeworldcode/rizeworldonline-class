@@ -272,25 +272,26 @@ function formatExternalStudentUser(doc, batches = []) {
     certificates,
     admissionsCount: admissions.length,
     attendanceRate: typeof studentObj.attendanceRate === 'number' ? studentObj.attendanceRate : 94,
+    avatarUrl: extractAvatarUrl(studentObj),
     source: 'auth-db',
   };
 }
 
-function extractTecherAvatarUrl(techerObj) {
-  if (!techerObj || typeof techerObj !== 'object') return '';
+function extractAvatarUrl(userObj) {
+  if (!userObj || typeof userObj !== 'object') return '';
   const candidates = [
-    techerObj.profile_pic,
-    techerObj.profile_image,
-    techerObj.profilePic,
-    techerObj.profileImage,
-    techerObj.profilePhoto,
-    techerObj.profile_photo,
-    techerObj.avatarUrl,
-    techerObj.avatar_url,
-    techerObj.avatar,
-    techerObj.photo,
-    techerObj.image,
-    techerObj.img,
+    userObj.avatarUrl,
+    userObj.avatar_url,
+    userObj.profile_pic,
+    userObj.profile_image,
+    userObj.profilePic,
+    userObj.profileImage,
+    userObj.profilePhoto,
+    userObj.profile_photo,
+    userObj.avatar,
+    userObj.photo,
+    userObj.image,
+    userObj.img,
   ];
 
   let rawUrl = '';
@@ -305,7 +306,12 @@ function extractTecherAvatarUrl(techerObj) {
     }
   }
 
-  if (!rawUrl || rawUrl.toLowerCase() === 'null' || rawUrl.toLowerCase() === 'undefined') {
+  if (
+    !rawUrl ||
+    rawUrl.toLowerCase() === 'null' ||
+    rawUrl.toLowerCase() === 'undefined' ||
+    /avatar_boy\.png$/i.test(rawUrl)
+  ) {
     return '';
   }
 
@@ -320,6 +326,8 @@ function extractTecherAvatarUrl(techerObj) {
 
   return rawUrl;
 }
+
+const extractTecherAvatarUrl = extractAvatarUrl;
 
 function formatExternalTecherUser(doc, batches = []) {
   const techerObj = typeof doc.toObject === 'function' ? doc.toObject() : doc;
@@ -1009,6 +1017,7 @@ app.post('/api/auth/login', async (req, res) => {
         batch: user.batch,
         specialization: user.specialization,
         attendanceRate: user.attendanceRate,
+        avatarUrl: user.avatarUrl || '',
       },
     });
   } catch (error) {
@@ -1060,6 +1069,7 @@ app.get('/api/auth/me', async (req, res) => {
             batch: user.batch,
             specialization: user.specialization,
             attendanceRate: user.attendanceRate,
+            avatarUrl: user.avatarUrl || '',
           },
         });
       }
@@ -1068,6 +1078,115 @@ app.get('/api/auth/me', async (req, res) => {
     return res.status(404).json({ success: false, message: 'User profile not found.' });
   } catch (err) {
     return res.status(401).json({ success: false, message: 'Invalid or expired session token.' });
+  }
+});
+
+// PUT /api/auth/avatar - Persist student or trainer profile photo in MongoDB
+app.put('/api/auth/avatar', async (req, res) => {
+  try {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!token) {
+      return res.status(401).json({ success: false, message: 'Authorization token missing.' });
+    }
+
+    const decoded = jwt.verify(token, JWT_SECRET);
+    const id = String(decoded.instituteId || '').trim();
+    const role = decoded.role;
+    const rawAvatar = typeof req.body?.avatarUrl === 'string' ? req.body.avatarUrl.trim() : '';
+    const cleanAvatar = rawAvatar && !/avatar_boy\.png$/i.test(rawAvatar) ? rawAvatar : '';
+
+    if (cleanAvatar && !/^(https?:\/\/|data:image\/)/i.test(cleanAvatar)) {
+      return res.status(400).json({ success: false, message: 'Invalid image format.' });
+    }
+
+    if (isAuthMongoConnected && authModels) {
+      const regex = new RegExp(`^${escapeRegex(id)}$`, 'i');
+      const batches = await authModels.ExternalBatch.find().lean().catch(() => []);
+
+      if (role === 'student') {
+        const updatedStudent = await authModels.ExternalStudent.findOneAndUpdate(
+          { is_deleted: { $ne: true }, $or: [{ student_ID: regex }, { email: regex }] },
+          { $set: { avatarUrl: cleanAvatar, profile_pic: cleanAvatar, updatedAt: new Date() } },
+          { new: true }
+        ).lean();
+
+        if (updatedStudent) {
+          return res.json({
+            success: true,
+            avatarUrl: cleanAvatar,
+            user: formatExternalStudentUser(updatedStudent, batches),
+          });
+        }
+      } else if (role === 'trainer') {
+        const query = { $or: [{ techer_ID: regex }, { email: regex }] };
+        let updatedTecher = await authModels.ExternalTecher.findOneAndUpdate(
+          query,
+          { $set: { avatarUrl: cleanAvatar, profile_pic: cleanAvatar, updated_at: new Date() } },
+          { new: true }
+        ).lean();
+        if (!updatedTecher) {
+          updatedTecher = await authModels.ExternalTecherPlural.findOneAndUpdate(
+            query,
+            { $set: { avatarUrl: cleanAvatar, profile_pic: cleanAvatar, updated_at: new Date() } },
+            { new: true }
+          ).lean();
+        }
+        if (updatedTecher) {
+          return res.json({
+            success: true,
+            avatarUrl: cleanAvatar,
+            user: formatExternalTecherUser(updatedTecher, batches),
+          });
+        }
+      }
+    }
+
+    if (isMongoConnected) {
+      const updatedUser = await User.findOneAndUpdate(
+        { instituteId: id.toUpperCase() },
+        { $set: { avatarUrl: cleanAvatar } },
+        { new: true }
+      ).lean();
+      if (updatedUser) {
+        return res.json({
+          success: true,
+          avatarUrl: cleanAvatar,
+          user: {
+            instituteId: updatedUser.instituteId,
+            name: updatedUser.name,
+            role: updatedUser.role,
+            batch: updatedUser.batch,
+            specialization: updatedUser.specialization,
+            attendanceRate: updatedUser.attendanceRate,
+            avatarUrl: updatedUser.avatarUrl || '',
+          },
+        });
+      }
+    } else {
+      const memUser = memoryUsers.find((u) => String(u.instituteId || '').toUpperCase() === id.toUpperCase());
+      if (memUser) {
+        memUser.avatarUrl = cleanAvatar;
+        return res.json({
+          success: true,
+          avatarUrl: cleanAvatar,
+          user: {
+            instituteId: memUser.instituteId,
+            name: memUser.name,
+            role: memUser.role,
+            batch: memUser.batch,
+            specialization: memUser.specialization,
+            attendanceRate: memUser.attendanceRate,
+            avatarUrl: cleanAvatar,
+          },
+        });
+      }
+    }
+
+    return res.status(404).json({ success: false, message: 'User account not found.' });
+  } catch (err) {
+    console.error('Update avatar error:', err);
+    return res.status(401).json({ success: false, message: 'Failed to update profile photo.' });
   }
 });
 

@@ -35,6 +35,10 @@ const userSchema = new mongoose.Schema(
       type: Number,
       default: 94,
     },
+    avatarUrl: {
+      type: String,
+      default: '',
+    },
   },
   { timestamps: true }
 );

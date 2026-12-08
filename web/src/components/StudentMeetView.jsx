@@ -29,6 +29,7 @@ const AVATAR_COLORS = ['#E91E63', '#F15A24', '#1A73E8', '#7C3AED', '#059669', '#
 
 const normalizeAvatarUrl = (url, fallback) => {
   if (!url || typeof url !== 'string') return fallback;
+  if (/avatar_boy\.png$/i.test(url.trim())) return fallback;
   if (url.startsWith('/assets/')) return `.${url}`;
   return url;
 };
@@ -228,9 +229,9 @@ export default function StudentMeetView({
     };
   }, [mainMode, isFullscreen, isAudioFocus, canvasRef, onRedrawHistory]);
 
-  const myName = user?.name || 'Aarav Kumar';
+  const myName = user?.name || 'Student';
   const myId = user?.instituteId || 'RW-STU-2026';
-  const myAvatar = normalizeAvatarUrl(propMyAvatar || user?.avatarUrl || user?.avatar, './assets/avatar_boy.png');
+  const myAvatar = normalizeAvatarUrl(propMyAvatar || user?.avatarUrl || user?.avatar, '');
 
   const trainerParticipant = (participantsList || []).find((p) => p.role === 'trainer');
   const trainerName = trainerParticipant?.name || propTrainerName || 'Prof. Neha Sharma';
@@ -285,7 +286,7 @@ export default function StudentMeetView({
         name: st.name?.split(' ')[0] || 'Student',
         initial: (st.name || 'S').slice(0, 1).toUpperCase(),
         color: AVATAR_COLORS[(idx + 1) % AVATAR_COLORS.length],
-        avatar: normalizeAvatarUrl(st.avatar, './assets/avatar_boy.png'),
+        avatar: normalizeAvatarUrl(st.avatar, ''),
         isMic: typeof st.isMicOn === 'boolean' ? st.isMicOn : Boolean(cam?.isMicOn),
         frame: cam?.frame || null,
       };
@@ -611,7 +612,7 @@ export default function StudentMeetView({
                         <img src={st.frame} alt={displayName} className="w-full h-full object-cover" />
                       ) : (
                         <AvatarCircle
-                          src={st?.avatar ? normalizeAvatarUrl(st.avatar, './assets/avatar_boy.png') : './assets/avatar_boy.png'}
+                          src={normalizeAvatarUrl(st?.avatar, '')}
                           alt={displayName}
                           initial={initial}
                           bgColor="#7C3AED"
@@ -1052,7 +1053,7 @@ export default function StudentMeetView({
                       <AvatarCircle
                         src={normalizeAvatarUrl(
                           st.instituteId === myId ? myAvatar : st.avatar,
-                          './assets/avatar_boy.png'
+                          ''
                         )}
                         alt={st.name || 'Student'}
                         initial={(st.name || 'S').slice(0, 1).toUpperCase()}

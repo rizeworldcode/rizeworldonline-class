@@ -1,8 +1,9 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   FiLogOut,
   FiShield,
   FiGraduationCap,
+  FiUser,
 } from './icons.jsx';
 
 export default function Navbar({
@@ -15,6 +16,17 @@ export default function Navbar({
   onSwitchRole,
 }) {
   const isTrainer = user?.role === 'trainer';
+  const rawAvatar = typeof user?.avatarUrl === 'string' ? user.avatarUrl.trim() : (typeof user?.avatar === 'string' ? user.avatar.trim() : '');
+  const resolvedAvatar = isTrainer
+    ? rawAvatar || './assets/trainer_avatar.jpg'
+    : rawAvatar && !/avatar_boy\.png$/i.test(rawAvatar)
+      ? rawAvatar
+      : '';
+  const [avatarFailed, setAvatarFailed] = useState(false);
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [resolvedAvatar]);
 
   return (
     <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200 shadow-sm px-4 sm:px-6 py-2.5 transition-all">
@@ -156,23 +168,24 @@ export default function Navbar({
           {/* Profile Card & Logout */}
           <div className="flex items-center gap-2 pl-2 py-1 pr-1 bg-slate-50 border border-slate-200/80 rounded-2xl">
             <div className="relative">
-              <img
-                src={isTrainer ? './assets/trainer_avatar.jpg' : './assets/avatar_boy.png'}
-                alt={user?.name}
-                className="w-8 h-8 rounded-xl object-cover ring-2 ring-white shadow-sm"
-                onError={(e) => {
-                  e.target.src =
-                    'https://ui-avatars.com/api/?name=' +
-                    encodeURIComponent(user?.name || 'User') +
-                    '&background=0066FF&color=fff';
-                }}
-              />
+              {resolvedAvatar && !avatarFailed ? (
+                <img
+                  src={resolvedAvatar}
+                  alt={user?.name || 'User'}
+                  className="w-8 h-8 rounded-xl object-cover ring-2 ring-white shadow-sm"
+                  onError={() => setAvatarFailed(true)}
+                />
+              ) : (
+                <div className="w-8 h-8 rounded-xl bg-slate-100 text-slate-500 flex items-center justify-center ring-2 ring-white shadow-sm">
+                  <FiUser className="w-4 h-4" />
+                </div>
+              )}
               <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 bg-emerald-500 border-2 border-white rounded-full" />
             </div>
 
             <div className="hidden xl:block text-left">
               <div className="text-xs font-bold text-slate-800 leading-tight">
-                {user?.name || (isTrainer ? 'Prof. Neha' : 'Aarav Kumar')}
+                {user?.name || (isTrainer ? 'Trainer' : 'Student')}
               </div>
               <div className="text-[10px] font-semibold text-slate-500 flex items-center gap-1">
                 <span className="font-mono text-blue-600 font-bold">{user?.instituteId}</span>

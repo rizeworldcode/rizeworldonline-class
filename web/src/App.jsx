@@ -76,6 +76,12 @@ export default function App() {
     setActiveLiveSession(null);
   };
 
+  const handleUpdateUser = (updatedUser) => {
+    if (!updatedUser) return;
+    localStorage.setItem('rizeworld_user', JSON.stringify(updatedUser));
+    setAuthData((prev) => (prev ? { ...prev, user: updatedUser } : prev));
+  };
+
   const handleSwitchRole = (newRole) => {
     if (newRole === 'student') {
       const studentUser = {
@@ -134,6 +140,7 @@ export default function App() {
                 activeTab={activeTab}
                 onTabChange={(tab) => setActiveTab(tab)}
                 onSwitchRole={handleSwitchRole}
+                onUpdateUser={handleUpdateUser}
               />
             )}
           </main>

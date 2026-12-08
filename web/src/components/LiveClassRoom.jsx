@@ -2322,6 +2322,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
 
   const normalizeAvatarPath = (url, fallback) => {
     if (!url || typeof url !== 'string') return fallback;
+    if (/avatar_boy\.png$/i.test(url.trim())) return fallback;
     if (url.startsWith('/assets/')) return `.${url}`;
     return url;
   };
@@ -2329,7 +2330,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
   const myDisplayName =
     (isTrainer && savedTrainerProfile?.name) ||
     user?.name ||
-    (isTrainer ? 'Prof. Neha Sharma' : 'Aarav Kumar');
+    (isTrainer ? 'Prof. Neha Sharma' : 'Student');
 
   const myAvatarUrl = React.useMemo(() => {
     if (isTrainer) {
@@ -2338,18 +2339,8 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         './assets/trainer_avatar.jpg'
       );
     }
-    try {
-      const saved =
-        localStorage.getItem(`rizeworld_student_avatar_${myInstituteId}`) ||
-        localStorage.getItem('rizeworld_student_avatar_default');
-      return normalizeAvatarPath(
-        saved || user?.avatarUrl || user?.avatar,
-        './assets/avatar_boy.png'
-      );
-    } catch {
-      return './assets/avatar_boy.png';
-    }
-  }, [isTrainer, savedTrainerProfile, user, myInstituteId]);
+    return normalizeAvatarPath(user?.avatarUrl || user?.avatar, '');
+  }, [isTrainer, savedTrainerProfile, user]);
 
   const resolvedTrainerName =
     (isTrainer ? myDisplayName : null) ||

@@ -68,6 +68,7 @@ export default function StudentDashboard({
   activeTab = 'home',
   onTabChange,
   onSwitchRole,
+  onUpdateUser,
 }) {
   const [scheduleFilter, setScheduleFilter] = useState('all'); // 'all', 'today', 'tomorrow'
   const [menuOpen, setMenuOpen] = useState(false);
@@ -78,17 +79,115 @@ export default function StudentDashboard({
   const [serverNotes, setServerNotes] = useState([]);
   const [joinRequestState, setJoinRequestState] = useState('idle'); // 'idle' | 'waiting' | 'approved' | 'rejected'
   const [pendingSession, setPendingSession] = useState(null);
+  const [avatarLoadError, setAvatarLoadError] = useState(false);
+  const [avatarSaving, setAvatarSaving] = useState(false);
   const socketRef = useRef(null);
   const pollTimerRef = useRef(null);
   const pendingSessionRef = useRef(null);
   const liveSessionDataRef = useRef(null);
+  const photoInputRef = useRef(null);
+
+  const rawStudentAvatar =
+    typeof user?.avatarUrl === 'string'
+      ? user.avatarUrl.trim()
+      : typeof user?.avatar === 'string'
+        ? user.avatar.trim()
+        : '';
+  const studentAvatarUrl =
+    rawStudentAvatar && !/avatar_boy\.png$/i.test(rawStudentAvatar)
+      ? rawStudentAvatar
+      : '';
+
+  useEffect(() => {
+    setAvatarLoadError(false);
+  }, [studentAvatarUrl]);
+
+  const showToastMessage = (title, msg = '') => {
+    setDownloadToast({ title, msg });
+    setTimeout(() => setDownloadToast(null), 3000);
+  };
+
+  const compressImageToDataUrl = (file) =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          const maxDim = 320;
+          const scale = Math.min(1, maxDim / Math.max(img.width || maxDim, img.height || maxDim));
+          const w = Math.max(64, Math.round((img.width || maxDim) * scale));
+          const h = Math.max(64, Math.round((img.height || maxDim) * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, w, h);
+          resolve(canvas.toDataURL('image/jpeg', 0.82));
+        };
+        img.onerror = reject;
+        img.src = reader.result;
+      };
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+
+  const saveStudentAvatarToDb = async (nextAvatarUrl) => {
+    const token = localStorage.getItem('rizeworld_token');
+    if (!token || token.startsWith('demo-') || token.startsWith('offline-')) {
+      showToastMessage('Login required', 'Please login with a real student account to save photo.');
+      return;
+    }
+    setAvatarSaving(true);
+    try {
+      const host = apiBase || (await resolveWorkingApiBase());
+      const res = await fetch(`${host}/api/auth/avatar`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ avatarUrl: nextAvatarUrl }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success || !data.user) {
+        showToastMessage('Photo update failed', data.message || 'Could not save photo to database.');
+        return;
+      }
+      if (onUpdateUser) onUpdateUser(data.user);
+      setAvatarLoadError(false);
+      showToastMessage(
+        nextAvatarUrl ? 'Profile photo updated!' : 'Profile photo removed',
+        nextAvatarUrl ? 'Saved in your student database profile.' : 'Placeholder restored.'
+      );
+    } catch (e) {
+      showToastMessage('Network error', 'Could not connect to server to update photo.');
+    } finally {
+      setAvatarSaving(false);
+    }
+  };
+
+  const handleAvatarFileSelected = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      showToastMessage('Invalid file', 'Please choose an image file.');
+      return;
+    }
+    try {
+      const compressed = await compressImageToDataUrl(file);
+      await saveStudentAvatarToDb(compressed);
+    } catch (err) {
+      showToastMessage('Image error', 'Could not process the selected image.');
+    }
+  };
 
   useEffect(() => {
     liveSessionDataRef.current = liveSessionData;
     if (liveSessionData?.sessionId && socketRef.current?.connected) {
       socketRef.current.emit('student_login', {
         studentId: user?.instituteId || 'RW-STU-2026',
-        studentName: user?.name || 'Aarav Kumar',
+        studentName: user?.name || 'Student',
         sessionId: liveSessionData.sessionId,
       });
     }
@@ -465,14 +564,19 @@ export default function StudentDashboard({
         <button
           type="button"
           onClick={() => onTabChange && onTabChange('profile')}
-          className="w-10 h-10 rounded-full overflow-hidden border-2 border-white shadow-sm ring-1 ring-slate-200/70 active:scale-95 transition-transform cursor-pointer"
+          className="w-10 h-10 rounded-full overflow-hidden border-2 border-white shadow-sm ring-1 ring-slate-200/70 bg-slate-100 text-slate-500 flex items-center justify-center active:scale-95 transition-transform cursor-pointer"
           title="Student Profile"
         >
-          <img
-            src="./assets/avatar_boy.png"
-            alt={user?.name || 'Student'}
-            className="w-full h-full object-cover object-top"
-          />
+          {studentAvatarUrl && !avatarLoadError ? (
+            <img
+              src={studentAvatarUrl}
+              alt={user?.name || 'Student'}
+              className="w-full h-full object-cover object-top"
+              onError={() => setAvatarLoadError(true)}
+            />
+          ) : (
+            <FiUser className="w-5 h-5" />
+          )}
         </button>
       </header>
 
@@ -1222,29 +1326,60 @@ export default function StudentDashboard({
             {/* Profile Header Card */}
             <div className="bg-gradient-to-b from-[#E2F0FD] via-[#F2F7FE] to-white rounded-[32px] p-5 sm:p-8 shadow-sm border border-slate-100 relative space-y-6">
               {/* Top Row: Change Photo Pill Button */}
-              <div className="flex justify-end">
+              <input
+                ref={photoInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleAvatarFileSelected}
+                className="hidden"
+              />
+              <div className="flex justify-end items-center gap-2">
+                {studentAvatarUrl && (
+                  <button
+                    type="button"
+                    disabled={avatarSaving}
+                    onClick={() => saveStudentAvatarToDb('')}
+                    className="px-3.5 py-1.5 bg-white/90 border border-rose-200 text-rose-600 text-xs font-bold rounded-full shadow-sm hover:bg-rose-50 transition-all disabled:opacity-50"
+                  >
+                    Remove
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => alert('Profile photo change modal opened')}
-                  className="px-4 py-1.5 bg-white/90 border border-slate-200 text-slate-700 text-xs font-bold rounded-full shadow-sm hover:bg-white flex items-center gap-1.5 transition-all"
+                  disabled={avatarSaving}
+                  onClick={() => photoInputRef.current?.click()}
+                  className="px-4 py-1.5 bg-white/90 border border-slate-200 text-slate-700 text-xs font-bold rounded-full shadow-sm hover:bg-white flex items-center gap-1.5 transition-all disabled:opacity-50"
                 >
                   <FiCamera className="w-3.5 h-3.5" />
-                  <span>Change Photo</span>
+                  <span>{avatarSaving ? 'Saving...' : 'Change Photo'}</span>
                 </button>
               </div>
 
               {/* Avatar & Experience Level Ticks */}
               <div className="flex flex-wrap sm:flex-nowrap items-center gap-4 sm:gap-5">
-                <div className="relative shrink-0">
-                  <img
-                    src="./assets/avatar_boy.png"
-                    alt="Aarav Kumar"
-                    className="w-20 h-20 sm:w-24 sm:h-24 rounded-full object-cover ring-4 ring-white shadow-md"
-                  />
+                <button
+                  type="button"
+                  disabled={avatarSaving}
+                  onClick={() => photoInputRef.current?.click()}
+                  className="relative shrink-0 group cursor-pointer"
+                  title="Update Profile Photo"
+                >
+                  {studentAvatarUrl && !avatarLoadError ? (
+                    <img
+                      src={studentAvatarUrl}
+                      alt={user?.name || 'Student'}
+                      className="w-20 h-20 sm:w-24 sm:h-24 rounded-full object-cover object-top ring-4 ring-white shadow-md"
+                      onError={() => setAvatarLoadError(true)}
+                    />
+                  ) : (
+                    <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-full bg-slate-100 text-slate-500 flex items-center justify-center ring-4 ring-white shadow-md">
+                      <FiUser className="w-10 h-10 sm:w-12 sm:h-12" />
+                    </div>
+                  )}
                   <div className="absolute bottom-0 right-0 w-6 h-6 rounded-full bg-slate-900 text-white flex items-center justify-center border-2 border-white shadow">
                     <FiCamera className="w-3 h-3" />
                   </div>
-                </div>
+                </button>
 
                 <div className="space-y-1.5 min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
@@ -1542,7 +1677,7 @@ export default function StudentDashboard({
             </div>
 
             <div className="inline-block px-4 py-1.5 bg-slate-100 rounded-full text-[11px] font-bold text-slate-600 font-mono">
-              Student ID: {user?.instituteId || 'RW-STU-2026'} • {user?.name || 'Aarav Kumar'}
+              Student ID: {user?.instituteId || 'RW-STU-2026'} • {user?.name || 'Student'}
             </div>
 
             <button

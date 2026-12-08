@@ -73,11 +73,13 @@ const StudentSchema = new mongoose.Schema({
   referred_by_id: { type: mongoose.Schema.Types.ObjectId, ref: 'referred', default: null },
   admissions: [AdmissionSchema],
   completed_modules: { type: [String], default: [] },
+  avatarUrl: { type: String, default: '' },
+  profile_pic: { type: String, default: '' },
   createdAt: { type: Date, default: Date.now },
   updatedAt: { type: Date, default: Date.now },
   is_deleted: { type: Boolean, default: false },
   deleted_at: { type: Date, default: null },
-});
+}, { strict: false });
 
 StudentSchema.methods.comparePassword = async function (candidatePassword) {
   return await bcrypt.compare(String(candidatePassword), String(this.student_password || ''));
