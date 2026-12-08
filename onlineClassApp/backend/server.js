@@ -233,6 +233,51 @@ function formatExternalStudentUser(doc, batches = []) {
   };
 }
 
+function extractTecherAvatarUrl(techerObj) {
+  if (!techerObj || typeof techerObj !== 'object') return '';
+  const candidates = [
+    techerObj.profile_pic,
+    techerObj.profile_image,
+    techerObj.profilePic,
+    techerObj.profileImage,
+    techerObj.profilePhoto,
+    techerObj.profile_photo,
+    techerObj.avatarUrl,
+    techerObj.avatar_url,
+    techerObj.avatar,
+    techerObj.photo,
+    techerObj.image,
+    techerObj.img,
+  ];
+
+  let rawUrl = '';
+  for (const cand of candidates) {
+    if (typeof cand === 'string' && cand.trim()) {
+      rawUrl = cand.trim();
+      break;
+    }
+    if (cand && typeof cand === 'object' && typeof cand.url === 'string' && cand.url.trim()) {
+      rawUrl = cand.url.trim();
+      break;
+    }
+  }
+
+  if (!rawUrl || rawUrl.toLowerCase() === 'null' || rawUrl.toLowerCase() === 'undefined') {
+    return '';
+  }
+
+  if (/^(https?:\/\/|data:image\/|blob:)/i.test(rawUrl)) {
+    return rawUrl;
+  }
+
+  const adminBaseUrl = String(process.env.ADMIN_PANEL_BASE_URL || '').trim().replace(/\/+$/, '');
+  if (adminBaseUrl) {
+    return `${adminBaseUrl}/${rawUrl.replace(/^\/+/, '')}`;
+  }
+
+  return rawUrl;
+}
+
 function formatExternalTecherUser(doc, batches = []) {
   const techerObj = typeof doc.toObject === 'function' ? doc.toObject() : doc;
   const name = String(techerObj.techer_name || '').trim();
@@ -254,6 +299,7 @@ function formatExternalTecherUser(doc, batches = []) {
       matchedBatches.length > 0
         ? matchedBatches.map((b) => `${b.batch_name} (${b.timing || ''})`).join(' • ')
         : techerObj.course_name || 'AI & Digital Marketing',
+    avatarUrl: extractTecherAvatarUrl(techerObj),
     phone: techerObj.phone || '',
     email: techerObj.email || '',
     address: techerObj.address || '',
@@ -423,8 +469,10 @@ function normalizeDynamicSession(rawDoc, todayKey, tomorrowKey) {
 
 async function getActiveSessionsPayload() {
   const rawList = isMongoConnected
-    ? await Session.find().sort({ createdAt: 1 }).lean()
-    : memorySessions;
+    ? await Session.find().sort({ updatedAt: -1, createdAt: -1 }).lean()
+    : [...memorySessions].sort(
+        (a, b) => new Date(b.updatedAt || b.createdAt || 0) - new Date(a.updatedAt || a.createdAt || 0)
+      );
   const todayKey = getLocalDateKey(0);
   const tomorrowKey = getLocalDateKey(1);
 
@@ -1070,6 +1118,7 @@ app.put('/api/sessions/:sessionId/reschedule', async (req, res) => {
       dailyStartTime,
       dailyEndTime,
       dailyTimeRange,
+      bannerImage,
     } = req.body;
 
     const cleanRange =
@@ -1110,6 +1159,7 @@ app.put('/api/sessions/:sessionId/reschedule', async (req, res) => {
           ...(dailyEndTime && { dailyEndTime }),
           ...(cleanRange && { dailyTimeRange: cleanRange }),
           ...(reason && { notice: reason }),
+          ...(typeof bannerImage === 'string' && { bannerImage }),
           ...dateUpdates,
         },
         { new: true }
@@ -1124,6 +1174,7 @@ app.put('/api/sessions/:sessionId/reschedule', async (req, res) => {
         if (dailyEndTime) target.dailyEndTime = dailyEndTime;
         if (cleanRange) target.dailyTimeRange = cleanRange;
         if (reason) target.notice = reason;
+        if (typeof bannerImage === 'string') target.bannerImage = bannerImage;
         Object.assign(target, dateUpdates);
       }
     }
@@ -1314,6 +1365,7 @@ app.post('/api/sessions/create', async (req, res) => {
       countdownBadge,
       roomCode,
       avatar,
+      bannerImage,
       durationDays,
       dailyStartTime,
       dailyEndTime,
@@ -1345,6 +1397,7 @@ app.post('/api/sessions/create', async (req, res) => {
       joinedCount: 0,
       roomCode: roomCode || `RW-LIVE-${Math.floor(100 + Math.random() * 900)}`,
       avatar: avatar || trainerAvatar || '/assets/trainer_avatar.jpg',
+      bannerImage: typeof bannerImage === 'string' ? bannerImage : '',
       startDate,
       endDate,
       durationDays: repeatDays,

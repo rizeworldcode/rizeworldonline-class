@@ -35,6 +35,10 @@ const sessionSchema = new mongoose.Schema(
       type: String,
       default: '/assets/trainer_avatar.jpg',
     },
+    bannerImage: {
+      type: String,
+      default: '',
+    },
     status: {
       type: String,
       enum: ['live', 'upcoming', 'completed'],
