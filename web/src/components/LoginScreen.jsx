@@ -198,34 +198,6 @@ export default function LoginScreen({ onLoginSuccess }) {
               </button>
             </div>
           </form>
-
-          {/* 1-Click Quick Preset Helper for Seamless Testing */}
-          <div className="pt-1 flex flex-wrap items-center justify-center gap-2 text-[11px] text-slate-400">
-            <span>Preset:</span>
-            <button
-              type="button"
-              onClick={() => {
-                setRole('student');
-                setInstituteId('RW-STU-2026');
-                setPassword('rize12345');
-              }}
-              className="text-blue-600 font-bold hover:underline"
-            >
-              Aarav (Student)
-            </button>
-            <span>•</span>
-            <button
-              type="button"
-              onClick={() => {
-                setRole('trainer');
-                setInstituteId('RW-TRN-104');
-                setPassword('trainer123');
-              }}
-              className="text-blue-600 font-bold hover:underline"
-            >
-              Prof. Neha (Trainer)
-            </button>
-          </div>
         </div>
       </div>
     </div>
