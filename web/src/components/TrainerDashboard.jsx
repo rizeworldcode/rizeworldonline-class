@@ -197,28 +197,12 @@ function HeroCutoutPicker({ bannerImage, onUpload, onSelectPreset, onReset }) {
         </div>
         <div className="flex-1 min-w-0 space-y-1.5">
           <p className="text-[10px] font-semibold text-slate-500 leading-snug">
-            Cutout select karein ya Transparent PNG upload karein — isse Trainer ki profile photo change nahi hogi.
+            Transparent PNG upload karein — isse Trainer ki profile photo change nahi hogi.
           </p>
           <div className="flex flex-wrap items-center gap-1.5">
-            {onSelectPreset && (
-              <button
-                type="button"
-                onClick={() => onSelectPreset(presetUrl)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer shadow-2xs transition-colors ${
-                  isPresetSelected
-                    ? 'bg-[#005FE6] text-white border-[#005FE6]'
-                    : 'bg-white text-slate-700 border-slate-200 hover:border-[#005FE6]'
-                }`}
-              >
-                <span className="w-4 h-4 rounded-md bg-gradient-to-br from-[#003882] to-[#0A5CD6] overflow-hidden flex items-end justify-center shrink-0">
-                  <img src={presetUrl} alt="Mentor Cutout" className="w-full h-full object-contain object-bottom" />
-                </span>
-                <span>{isPresetSelected ? 'Mentor Selected' : 'Use Mentor Cutout'}</span>
-              </button>
-            )}
             <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:border-[#005FE6] text-[11px] font-bold text-slate-700 cursor-pointer shadow-2xs transition-colors">
               <FiUploadCloud size={13} className="text-[#005FE6]" />
-              <span>{bannerImage ? 'Change Cutout PNG' : 'Upload Cutout PNG'}</span>
+              <span>{bannerImage && !isPresetSelected ? 'Change Cutout PNG' : 'Upload Cutout PNG'}</span>
               <input type="file" accept="image/png,image/*" className="hidden" onChange={onUpload} />
             </label>
           </div>
