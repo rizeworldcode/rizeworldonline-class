@@ -183,6 +183,7 @@ const DEFAULT_ACCOUNTS = [
 
 // Default seeded Live & Upcoming Class Sessions (kept empty so only real classes appear)
 const DEFAULT_SESSIONS = [];
+const DUMMY_SESSION_IDS = ['SES-LIVE-101', 'SES-UP-102', 'SES-UP-103', 'SES-UP-104'];
 
 let isMongoConnected = false;
 let isAuthMongoConnected = false;
@@ -519,6 +520,7 @@ async function getActiveSessionsPayload() {
   const tomorrowKey = getLocalDateKey(1);
 
   const active = rawList
+    .filter((doc) => doc && !DUMMY_SESSION_IDS.includes(doc.sessionId))
     .map((doc) => normalizeDynamicSession(doc, todayKey, tomorrowKey))
     .filter(Boolean);
 
@@ -575,6 +577,7 @@ async function initStore() {
       }
     }
 
+    await Session.deleteMany({ sessionId: { $in: DUMMY_SESSION_IDS } });
     await Note.deleteMany({ noteId: { $in: ['NOTE-101', 'NOTE-102', 'NOTE-103'] } });
     console.log('✅ Connected Accounts, Class Sessions & Clean Notes in MongoDB');
   } catch (err) {
