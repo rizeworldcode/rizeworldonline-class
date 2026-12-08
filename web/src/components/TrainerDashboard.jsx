@@ -59,13 +59,6 @@ const INITIAL_UPCOMING_SESSIONS = [];
 
 const INITIAL_NOTES = [];
 
-const TRAINER_AVATAR_OPTIONS = [
-  { id: 'tr-1', url: './assets/trainer_avatar.jpg', label: 'Prof. Neha Sharma' },
-  { id: 'tr-2', url: './assets/art_digital_marketing_3d.png', label: '3D Growth Specialist' },
-  { id: 'tr-3', url: './assets/student_girl_hero.png', label: 'Faculty Scholar' },
-  { id: 'tr-4', url: './assets/featured_course_girl.jpg', label: 'Senior Mentor' },
-];
-
 const QUICK_TIME_PRESETS = ['09:00', '10:00', '11:00', '12:00', '14:30', '16:00', '17:00', '18:30'];
 
 const to24h = (timeStr, fallback = '10:00') => {
@@ -2408,41 +2401,30 @@ export default function TrainerDashboard({
             </div>
 
             <div className="space-y-2">
-              <label className="text-xs font-bold text-slate-700">Choose Profile Avatar</label>
-              <div className="flex items-center gap-3 overflow-x-auto pb-1 pt-1 no-scrollbar">
-                <button
-                  type="button"
-                  onClick={() => setEditForm((prev) => ({ ...prev, avatarUrl: '' }))}
-                  title="Default / Admin Panel Sync"
-                  className={`w-14 h-14 rounded-full border-2 overflow-hidden shrink-0 transition-all cursor-pointer bg-slate-100 text-slate-400 flex items-center justify-center ${
-                    !editForm.avatarUrl
-                      ? 'border-blue-500 scale-105 shadow-md ring-2 ring-blue-300'
-                      : 'border-slate-200 opacity-75 hover:opacity-100'
-                  }`}
-                >
-                  <FiUser size={22} />
-                </button>
-                {TRAINER_AVATAR_OPTIONS.map((av) => (
+              <label className="text-xs font-bold text-slate-700">Profile Photo</label>
+              <div className="flex items-center gap-3 pt-1">
+                <div className="w-14 h-14 rounded-full border-2 border-slate-200 overflow-hidden shrink-0 bg-slate-100 text-slate-400 flex items-center justify-center shadow-xs">
+                  <TrainerAvatarContent
+                    avatarUrl={editForm.avatarUrl}
+                    altName={editForm.name || 'Trainer'}
+                    iconSize={22}
+                  />
+                </div>
+                <label className="flex-1 flex items-center justify-center gap-2 text-xs font-bold text-slate-700 bg-slate-50 border border-slate-200/80 rounded-xl px-3.5 py-2.5 cursor-pointer hover:bg-slate-100 transition-colors">
+                  <FiUploadCloud size={16} className="text-slate-500" />
+                  <span>Upload Custom Photo from Device</span>
+                  <input type="file" accept="image/*" className="hidden" onChange={handleCustomImageUpload} />
+                </label>
+                {editForm.avatarUrl && (
                   <button
-                    key={av.id}
                     type="button"
-                    onClick={() => setEditForm((prev) => ({ ...prev, avatarUrl: av.url }))}
-                    className={`w-14 h-14 rounded-full border-2 overflow-hidden shrink-0 transition-all cursor-pointer ${
-                      editForm.avatarUrl === av.url
-                        ? 'border-pink-500 scale-105 shadow-md ring-2 ring-pink-300'
-                        : 'border-slate-200 opacity-70 hover:opacity-100'
-                    }`}
+                    onClick={() => setEditForm((prev) => ({ ...prev, avatarUrl: '' }))}
+                    className="px-3 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-600 text-xs font-bold hover:bg-rose-100 cursor-pointer shrink-0"
                   >
-                    <img src={av.url} alt={av.label} className="w-full h-full object-cover object-top" />
+                    Remove
                   </button>
-                ))}
+                )}
               </div>
-
-              <label className="flex items-center justify-center gap-2 text-xs font-bold text-slate-700 bg-slate-50 border border-slate-200/80 rounded-xl px-3.5 py-2.5 cursor-pointer hover:bg-slate-100 transition-colors">
-                <FiUploadCloud size={16} className="text-slate-500" />
-                <span>Upload Custom Photo from Device</span>
-                <input type="file" accept="image/*" className="hidden" onChange={handleCustomImageUpload} />
-              </label>
             </div>
 
             <div className="space-y-1">
