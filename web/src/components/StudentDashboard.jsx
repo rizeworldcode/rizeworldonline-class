@@ -503,45 +503,45 @@ export default function StudentDashboard({
                 </span>
               </div>
 
-              {/* Dark Institute Banner (Seamless right-side photo blend) */}
-              <div className="bg-[#160518] rounded-[24px] text-white shadow-xl relative overflow-hidden min-h-[195px] sm:min-h-[225px] flex flex-col sm:flex-row items-stretch justify-between border border-purple-950/50">
-                <div className="relative z-10 p-6 sm:p-8 flex flex-col justify-center max-w-xl">
-                  <div className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
+              {/* Dark Institute Banner (Seamless right-side photo blend on both mobile & desktop) */}
+              <div className="bg-[#160518] rounded-[24px] text-white shadow-xl relative overflow-hidden min-h-[168px] sm:min-h-[225px] flex flex-row items-stretch justify-between border border-purple-950/50">
+                <div className="relative z-10 flex-1 min-w-0 p-4 sm:p-8 flex flex-col justify-center max-w-xl">
+                  <div className="text-[9px] sm:text-[10px] font-bold text-slate-400 uppercase tracking-widest">
                     RIZEWORLD INSTITUTE
                   </div>
-                  <h3 className="text-xl sm:text-[28px] font-black text-white leading-tight mt-1">
+                  <h3 className="text-[16px] sm:text-[28px] font-black text-white leading-tight mt-1">
                     AI &amp; Digital Marketing
                   </h3>
-                  <p className="text-xs text-slate-300/80 font-medium mt-1">
+                  <p className="text-[11px] sm:text-xs text-slate-300/80 font-medium mt-1">
                     Live Project Learning
                   </p>
 
                   {/* 3 Rounded Square Tool Badges (Meta, Photoshop, React) */}
-                  <div className="pt-5 flex items-center gap-2.5">
+                  <div className="pt-3.5 sm:pt-5 flex items-center gap-2 sm:gap-2.5">
                     <div
-                      className="w-10 h-10 rounded-xl bg-[#0F1830] border border-[#2563EB]/55 flex items-center justify-center shadow-inner p-1.5"
+                      className="w-8 h-8 sm:w-10 sm:h-10 rounded-lg sm:rounded-xl bg-[#0F1830] border border-[#2563EB]/55 flex items-center justify-center shadow-inner p-1 sm:p-1.5"
                       title="Meta Certified"
                     >
                       <img
                         src="./assets/icon_meta_3d.png"
                         alt="Meta"
-                        className="w-6 h-6 object-contain select-none"
+                        className="w-5 h-5 sm:w-6 sm:h-6 object-contain select-none"
                       />
                     </div>
 
                     <div
-                      className="w-10 h-10 rounded-xl bg-[#071D32] border border-[#00C8FF]/45 flex items-center justify-center text-[#38BDF8] font-black text-xs shadow-inner"
+                      className="w-8 h-8 sm:w-10 sm:h-10 rounded-lg sm:rounded-xl bg-[#071D32] border border-[#00C8FF]/45 flex items-center justify-center text-[#38BDF8] font-black text-[11px] sm:text-xs shadow-inner"
                       title="Photoshop Design"
                     >
                       <span>Ps</span>
                     </div>
 
                     <div
-                      className="w-10 h-10 rounded-xl bg-[#0A1F2C] border border-[#38BDF8]/40 flex items-center justify-center text-[#38BDF8] shadow-inner"
+                      className="w-8 h-8 sm:w-10 sm:h-10 rounded-lg sm:rounded-xl bg-[#0A1F2C] border border-[#38BDF8]/40 flex items-center justify-center text-[#38BDF8] shadow-inner"
                       title="React & AI Development"
                     >
                       <svg
-                        className="w-5 h-5"
+                        className="w-4 h-4 sm:w-5 sm:h-5"
                         viewBox="0 0 24 24"
                         fill="none"
                         stroke="currentColor"
@@ -557,14 +557,13 @@ export default function StudentDashboard({
                 </div>
 
                 {/* Right-side blended student with laptop photo */}
-                <div className="relative w-full h-44 sm:h-auto sm:w-[44%] md:w-[38%] flex-shrink-0 overflow-hidden">
+                <div className="relative w-[42%] sm:w-[44%] md:w-[38%] flex-shrink-0 overflow-hidden">
                   <img
                     src="./assets/featured_course_girl.jpg"
                     alt="Student with laptop"
                     className="w-full h-full object-cover object-center"
                   />
-                  <div className="hidden sm:block absolute inset-0 bg-gradient-to-r from-[#160518] via-[#160518]/35 to-transparent" />
-                  <div className="sm:hidden absolute inset-0 bg-gradient-to-b from-[#160518] via-transparent to-transparent" />
+                  <div className="absolute inset-0 bg-gradient-to-r from-[#160518] via-[#160518]/35 to-transparent" />
                 </div>
               </div>
             </div>
