@@ -50,6 +50,7 @@ const QUICK_REACTIONS = ['👍', '👏', '❤️', '🎉', '💡', '🔥'];
 
 const normalizeAvatarUrl = (url, fallback) => {
   if (!url || typeof url !== 'string') return fallback;
+  if (/avatar_boy\.png$/i.test(url.trim())) return fallback;
   if (url.startsWith('/assets/')) return `.${url}`;
   return url;
 };
@@ -804,7 +805,7 @@ export default function TrainerMeetStudio({
                   {allStudentsInCall.slice(0, 3).map((st, idx) => (
                     <AvatarCircle
                       key={st.instituteId || st.id || idx}
-                      src={normalizeAvatarUrl(st.avatar, './assets/avatar_boy.png')}
+                      src={normalizeAvatarUrl(st.avatar, '')}
                       alt={st.name || 'Student'}
                       initial={(st.name || 'S').slice(0, 1).toUpperCase()}
                       bgColor="#1A73E8"
@@ -1063,7 +1064,7 @@ export default function TrainerMeetStudio({
                       <img src={stFrame} alt={st.name} className="w-full h-full object-cover object-top" />
                     ) : (
                       <AvatarCircle
-                        src={normalizeAvatarUrl(st.avatar, './assets/avatar_boy.png')}
+                        src={normalizeAvatarUrl(st.avatar, '')}
                         alt={st.name || 'Student'}
                         initial={st.name?.slice(0, 1).toUpperCase() || 'S'}
                         bgColor="#1A73E8"
@@ -1104,7 +1105,7 @@ export default function TrainerMeetStudio({
                     </>
                   ) : (
                     <AvatarCircle
-                      src={normalizeAvatarUrl(firstStudent?.avatar, './assets/avatar_boy.png')}
+                      src={normalizeAvatarUrl(firstStudent?.avatar, '')}
                       alt={firstStudent?.name || 'Student'}
                       initial={firstStudent?.name?.slice(0, 1).toUpperCase() || 'A'}
                       bgColor="#1A73E8"
@@ -1206,7 +1207,7 @@ export default function TrainerMeetStudio({
                     <img src={stFrame} alt={firstStudent.name} className="w-full h-full object-cover object-top pointer-events-none" />
                   ) : (
                     <AvatarCircle
-                      src={normalizeAvatarUrl(firstStudent?.avatar, './assets/avatar_boy.png')}
+                      src={normalizeAvatarUrl(firstStudent?.avatar, '')}
                       alt={firstStudent?.name || 'Student'}
                       initial={firstStudent?.name?.slice(0, 1).toUpperCase() || 'A'}
                       bgColor="#1A73E8"
@@ -1511,7 +1512,7 @@ export default function TrainerMeetStudio({
                           <div className="flex items-center gap-2.5 min-w-0">
                             <div className="relative shrink-0">
                               <AvatarCircle
-                                src={normalizeAvatarUrl(req.avatar, './assets/avatar_boy.png')}
+                                src={normalizeAvatarUrl(req.avatar, '')}
                                 alt={req.name || 'Student'}
                                 initial={req.name?.slice(0, 1).toUpperCase() || 'S'}
                                 bgColor="#1A73E8"
@@ -1627,7 +1628,7 @@ export default function TrainerMeetStudio({
                           <div className="flex items-center gap-2.5 min-w-0">
                             <div className="relative shrink-0">
                               <AvatarCircle
-                                src={normalizeAvatarUrl(st.avatar, './assets/avatar_boy.png')}
+                                src={normalizeAvatarUrl(st.avatar, '')}
                                 alt={st.name || 'Student'}
                                 initial={st.name?.slice(0, 1).toUpperCase() || 'S'}
                                 bgColor="#1E293B"

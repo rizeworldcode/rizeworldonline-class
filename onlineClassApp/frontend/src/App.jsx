@@ -71,6 +71,12 @@ export default function App() {
     setActiveLiveSession(null);
   };
 
+  const handleUpdateUser = (updatedUser) => {
+    if (!updatedUser) return;
+    localStorage.setItem('rizeworld_user', JSON.stringify(updatedUser));
+    setAuthData((prev) => (prev ? { ...prev, user: updatedUser } : prev));
+  };
+
   return (
     <div className="h-screen max-h-screen overflow-hidden bg-white flex flex-col">
       <div className="w-full h-full bg-white flex flex-col relative overflow-hidden">
@@ -88,6 +94,7 @@ export default function App() {
               user={authData.user}
               onLogout={handleLogout}
               onJoinLive={(session) => setActiveLiveSession(session)}
+              onUpdateUser={handleUpdateUser}
             />
           ) : (
             <TrainerDashboard

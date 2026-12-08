@@ -800,28 +800,49 @@ const renderCourseCardIcon = (iconType) => {
   }
 };
 
-const AVATAR_OPTIONS = [
-  { id: 'av-1', url: '/assets/avatar_boy.png', label: 'Default Student' },
-  { id: 'av-2', url: '/assets/student_girl_hero.png', label: 'Girl Scholar' },
-  { id: 'av-3', url: '/assets/internship_student.jpg', label: 'Master Scholar' },
-  { id: 'av-4', url: '/assets/featured_course_girl.jpg', label: 'Creative Designer' },
-];
+const sanitizeStudentAvatar = (url) => {
+  if (!url || typeof url !== 'string') return '';
+  const trimmed = url.trim();
+  if (!trimmed || /avatar_boy\.png$/i.test(trimmed)) return '';
+  return trimmed;
+};
 
-export default function StudentDashboard({ user, onLogout, onJoinLive }) {
+function StudentAvatarVisual({ src, alt = 'Student', iconSize = 22 }) {
+  const [imgErr, setImgErr] = useState(false);
+
+  useEffect(() => {
+    setImgErr(false);
+  }, [src]);
+
+  if (src && !imgErr) {
+    return (
+      <img
+        src={src}
+        alt={alt}
+        className="w-full h-full object-cover object-top"
+        onError={() => setImgErr(true)}
+      />
+    );
+  }
+  return (
+    <div className="w-full h-full flex items-center justify-center bg-slate-100 text-slate-400">
+      <FiUser size={iconSize} />
+    </div>
+  );
+}
+
+export default function StudentDashboard({ user, onLogout, onJoinLive, onUpdateUser }) {
   const [liveSession, setLiveSession] = useState(FALLBACK_LIVE_SESSION);
   const [activeNav, setActiveNav] = useState('home'); // 'home' | 'lessons' | 'notes' | 'profile'
   const [weekDays, setWeekDays] = useState(getRealWeekDays);
   const [selectedDay, setSelectedDay] = useState(() => getRealWeekDays()[0]?.date || '27');
   const [reminderToast, setReminderToast] = useState('');
   const [lessonFilter, setLessonFilter] = useState('all'); // 'all' | 'today' | 'tomorrow'
+  const [isSavingAvatar, setIsSavingAvatar] = useState(false);
 
   // Student Profile State (Only Avatar is editable by Student; Name, ID, Batch are managed by Institute)
   const [studentProfile, setStudentProfile] = useState(() => {
-    let savedAvatar = '/assets/avatar_boy.png';
-    try {
-      const saved = localStorage.getItem(`rizeworld_student_avatar_${user?.instituteId || 'default'}`);
-      if (saved) savedAvatar = saved;
-    } catch (e) {}
+    const dbAvatar = sanitizeStudentAvatar(user?.avatarUrl || user?.avatar);
     const coursesList = Array.isArray(user?.courses) && user.courses.length > 0 ? user.courses : [];
     const courseLabel =
       coursesList.length > 0
@@ -833,7 +854,7 @@ export default function StudentDashboard({ user, onLogout, onJoinLive }) {
 
     return {
       name: user?.name || 'Student',
-      avatarUrl: savedAvatar,
+      avatarUrl: dbAvatar,
       bio: `${courseLabel}${user?.courseDuration ? ` • ${user.courseDuration}` : ''}`,
       instituteId: user?.instituteId || 'RW-STU',
       batch: user?.batch || courseLabel,
@@ -856,11 +877,7 @@ export default function StudentDashboard({ user, onLogout, onJoinLive }) {
 
   useEffect(() => {
     if (user?.instituteId) {
-      let savedAvatar = '/assets/avatar_boy.png';
-      try {
-        const saved = localStorage.getItem(`rizeworld_student_avatar_${user.instituteId}`);
-        if (saved) savedAvatar = saved;
-      } catch (e) {}
+      const dbAvatar = sanitizeStudentAvatar(user?.avatarUrl || user?.avatar);
       const coursesList = Array.isArray(user.courses) && user.courses.length > 0 ? user.courses : [];
       const courseLabel =
         coursesList.length > 0
@@ -873,7 +890,7 @@ export default function StudentDashboard({ user, onLogout, onJoinLive }) {
       setStudentProfile((prev) => ({
         ...prev,
         name: user.name || prev.name,
-        avatarUrl: savedAvatar,
+        avatarUrl: dbAvatar,
         bio: `${courseLabel}${user.courseDuration ? ` • ${user.courseDuration}` : ''}`,
         instituteId: user.instituteId,
         batch: user.batch || courseLabel,
@@ -907,30 +924,75 @@ export default function StudentDashboard({ user, onLogout, onJoinLive }) {
     setIsEditModalOpen(true);
   };
 
-  const handleSaveProfile = (e) => {
-    e?.preventDefault();
-    const newAvatar = editForm.avatarUrl || studentProfile.avatarUrl;
-    setStudentProfile((prev) => ({
-      ...prev,
-      avatarUrl: newAvatar,
-    }));
+  const persistStudentAvatarToDb = async (nextAvatarUrl) => {
+    const cleanAvatar = sanitizeStudentAvatar(nextAvatarUrl);
+    const token = localStorage.getItem('rizeworld_token');
+    if (!token || token.startsWith('demo-') || token.startsWith('offline-')) {
+      setReminderToast('Please login with a real student account to save photo.');
+      setTimeout(() => setReminderToast(''), 3500);
+      return false;
+    }
+    setIsSavingAvatar(true);
     try {
-      localStorage.setItem(`rizeworld_student_avatar_${studentProfile.instituteId}`, newAvatar);
-    } catch (err) {}
-    setIsEditModalOpen(false);
-    setReminderToast('Profile photo updated successfully!');
-    setTimeout(() => setReminderToast(''), 3500);
+      const host = await resolveWorkingApiBase();
+      const res = await fetch(`${host}/api/auth/avatar`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ avatarUrl: cleanAvatar }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success || !data.user) {
+        setReminderToast(data.message || 'Could not save photo to database.');
+        setTimeout(() => setReminderToast(''), 3500);
+        return false;
+      }
+      setStudentProfile((prev) => ({ ...prev, avatarUrl: cleanAvatar }));
+      if (onUpdateUser) onUpdateUser(data.user);
+      setReminderToast(cleanAvatar ? 'Profile photo saved to database!' : 'Profile photo removed.');
+      setTimeout(() => setReminderToast(''), 3500);
+      return true;
+    } catch (err) {
+      setReminderToast('Network error while saving profile photo.');
+      setTimeout(() => setReminderToast(''), 3500);
+      return false;
+    } finally {
+      setIsSavingAvatar(false);
+    }
+  };
+
+  const handleSaveProfile = async (e) => {
+    e?.preventDefault();
+    const ok = await persistStudentAvatarToDb(editForm.avatarUrl || '');
+    if (ok) {
+      setIsEditModalOpen(false);
+    }
   };
 
   const handleCustomImageUpload = (e) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        setEditForm((prev) => ({ ...prev, avatarUrl: event.target.result }));
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 320;
+        const scale = Math.min(1, maxDim / Math.max(img.width || maxDim, img.height || maxDim));
+        const w = Math.max(64, Math.round((img.width || maxDim) * scale));
+        const h = Math.max(64, Math.round((img.height || maxDim) * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+        setEditForm((prev) => ({ ...prev, avatarUrl: canvas.toDataURL('image/jpeg', 0.82) }));
       };
-      reader.readAsDataURL(file);
-    }
+      img.src = event.target.result;
+    };
+    reader.readAsDataURL(file);
   };
 
   // Automatic real-time date, day and month rollover (foreground, background & midnight)
@@ -1487,15 +1549,12 @@ export default function StudentDashboard({ user, onLogout, onJoinLive }) {
           <button
             type="button"
             onClick={handleGoProfile}
-            className="w-12 h-12 rounded-full overflow-hidden bg-white shadow-sm border-2 border-white active:scale-95 transition-transform"
+            className="w-12 h-12 rounded-full overflow-hidden bg-slate-100 shadow-sm border-2 border-white active:scale-95 transition-transform"
           >
-            <img
-              src={studentProfile.avatarUrl || '/assets/avatar_boy.png'}
-              alt="Student"
-              className="w-full h-full object-cover"
-              onError={(e) => {
-                e.target.style.display = 'none';
-              }}
+            <StudentAvatarVisual
+              src={studentProfile.avatarUrl}
+              alt={studentProfile.name || 'Student'}
+              iconSize={22}
             />
           </button>
         </div>
@@ -1580,14 +1639,11 @@ export default function StudentDashboard({ user, onLogout, onJoinLive }) {
                 <div className="flex items-end justify-between -mt-12">
                   {/* Circular Avatar with thick white border overlapping the cover */}
                   <div className="relative">
-                    <div className="w-[88px] h-[88px] rounded-full border-4 border-white shadow-md bg-white overflow-hidden">
-                      <img
-                        src={studentProfile.avatarUrl || '/assets/avatar_boy.png'}
-                        alt={studentProfile.name}
-                        className="w-full h-full object-cover"
-                        onError={(e) => {
-                          e.target.src = '/assets/avatar_boy.png';
-                        }}
+                    <div className="w-[88px] h-[88px] rounded-full border-4 border-white shadow-md bg-slate-100 overflow-hidden">
+                      <StudentAvatarVisual
+                        src={studentProfile.avatarUrl}
+                        alt={studentProfile.name || 'Student'}
+                        iconSize={36}
                       />
                     </div>
                     {/* Camera edit badge on avatar so student can tap to change photo */}
@@ -2494,24 +2550,35 @@ export default function StudentDashboard({ user, onLogout, onJoinLive }) {
             {/* Profile Photo Preview & Upload */}
             <div className="flex flex-col items-center justify-center space-y-3 py-2">
               <div className="w-24 h-24 rounded-full border-4 border-white shadow-lg overflow-hidden bg-slate-100 relative">
-                <img
-                  src={editForm.avatarUrl || studentProfile.avatarUrl || '/assets/avatar_boy.png'}
+                <StudentAvatarVisual
+                  src={editForm.avatarUrl}
                   alt="Student Preview"
-                  className="w-full h-full object-cover"
+                  iconSize={40}
                 />
               </div>
 
               {/* Upload Photo from Device */}
-              <label className="w-full flex items-center justify-center gap-2 text-xs font-black text-slate-800 bg-slate-50 border border-slate-200/80 rounded-2xl px-4 py-3 cursor-pointer hover:bg-slate-100 transition-colors">
-                <FiUploadCloud size={18} className="text-slate-600" />
-                <span>Upload Photo from Device</span>
-                <input
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={handleCustomImageUpload}
-                />
-              </label>
+              <div className="w-full flex items-center gap-2">
+                <label className="flex-1 flex items-center justify-center gap-2 text-xs font-black text-slate-800 bg-slate-50 border border-slate-200/80 rounded-2xl px-4 py-3 cursor-pointer hover:bg-slate-100 transition-colors">
+                  <FiUploadCloud size={18} className="text-slate-600" />
+                  <span>Upload Photo from Device</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={handleCustomImageUpload}
+                  />
+                </label>
+                {editForm.avatarUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setEditForm((prev) => ({ ...prev, avatarUrl: '' }))}
+                    className="px-4 py-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 text-xs font-bold hover:bg-rose-100 cursor-pointer shrink-0"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Verified Student Records (Locked / Managed by Institute) */}
@@ -2557,10 +2624,11 @@ export default function StudentDashboard({ user, onLogout, onJoinLive }) {
               </button>
               <button
                 type="button"
+                disabled={isSavingAvatar}
                 onClick={handleSaveProfile}
-                className="flex-1 py-3 rounded-2xl font-bold text-xs text-white bg-[#18181B] hover:bg-black transition-colors shadow-md active:scale-95 cursor-pointer"
+                className="flex-1 py-3 rounded-2xl font-bold text-xs text-white bg-[#18181B] hover:bg-black transition-colors shadow-md active:scale-95 cursor-pointer disabled:opacity-50"
               >
-                Save Photo
+                {isSavingAvatar ? 'Saving...' : 'Save Photo'}
               </button>
             </div>
           </div>
