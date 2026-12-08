@@ -503,7 +503,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
   const micGainRef = useRef(null);
   const mediaRecorderRef = useRef(null);
   const playbackCtxRef = useRef(null);
-  const nextAudioTimeRef = useRef(0);
+  const nextAudioTimeBySenderRef = useRef(new Map());
   const displayStreamRef = useRef(null);
   const screenVideoIntervalRef = useRef(null);
   const hiddenScreenVideoRef = useRef(null);
@@ -592,14 +592,14 @@ export default function LiveClassRoom({ user, session, onLeave }) {
   const trainerCanvasDimsRef = useRef({ w: 0, h: 0 });
 
   // Ultra-low-latency Web Audio PCM playback (~80-130ms, zero gap, auto jitter-catchup)
-  const playPcmChunk = useCallback((pcmData, sampleRate = 16000) => {
+  const playPcmChunk = useCallback((pcmData, sampleRate = 16000, senderKey = 'DEFAULT') => {
     if (!pcmData) return;
     try {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return;
       if (!playbackCtxRef.current || playbackCtxRef.current.state === 'closed') {
         playbackCtxRef.current = new AudioCtx();
-        nextAudioTimeRef.current = 0;
+        nextAudioTimeBySenderRef.current.clear();
       }
       const ctx = playbackCtxRef.current;
       if (ctx.state === 'suspended') {
@@ -638,18 +638,20 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       }
 
       const now = ctx.currentTime;
-      // Smooth jitter window for fallback PCM: initialize 60ms ahead on underrun, never overlap scheduled buffers.
-      if (nextAudioTimeRef.current < now) {
-        nextAudioTimeRef.current = now + 0.06;
-      } else if (nextAudioTimeRef.current - now > 0.36) {
+      const sKey = String(senderKey || 'DEFAULT').trim().toUpperCase();
+      let scheduledAt = nextAudioTimeBySenderRef.current.get(sKey) || 0;
+      // Smooth jitter window per sender: initialize 60ms ahead on underrun, never collide across senders.
+      if (scheduledAt < now) {
+        scheduledAt = now + 0.06;
+      } else if (scheduledAt - now > 0.36) {
         return;
       }
 
       const src = ctx.createBufferSource();
       src.buffer = audioBuffer;
       src.connect(ctx.destination);
-      src.start(nextAudioTimeRef.current);
-      nextAudioTimeRef.current += audioBuffer.duration;
+      src.start(scheduledAt);
+      nextAudioTimeBySenderRef.current.set(sKey, scheduledAt + audioBuffer.duration);
     } catch (e) {}
   }, []);
 
@@ -679,7 +681,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
 
   // Direct PCM extraction for WAV chunks so Android internal audio skips slow HTMLAudioElement queue
   const playAudioChunkFast = useCallback(
-    (chunk) => {
+    (chunk, senderKey = 'DEFAULT') => {
       if (!chunk) return;
       if (typeof chunk === 'string' && chunk.startsWith('data:audio/wav;base64,')) {
         try {
@@ -691,7 +693,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
             for (let i = 0; i < pcmLen; i += 1) {
               bytes[i] = bin.charCodeAt(44 + i);
             }
-            playPcmChunk(bytes.buffer, 16000);
+            playPcmChunk(bytes.buffer, 16000, senderKey);
             return;
           }
         } catch (e) {}
@@ -740,11 +742,13 @@ export default function LiveClassRoom({ user, session, onLeave }) {
     } catch (e) {}
     rtcPeersRef.current.delete(peerIdUpper);
     webrtcConnectedPeersRef.current.delete(peerIdUpper);
+    nextAudioTimeBySenderRef.current.delete(peerIdUpper);
   }, []);
 
   const closeAllRtcPeers = useCallback(() => {
     Array.from(rtcPeersRef.current.keys()).forEach((k) => closeRtcPeer(k));
     remotePeerIdsRef.current.clear();
+    nextAudioTimeBySenderRef.current.clear();
   }, [closeRtcPeer]);
 
   const syncMicTrackToAllPeers = useCallback((audioTrack) => {
@@ -985,16 +989,19 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       });
     });
 
-    const handlePcmPayload = ({ pcm, sr, senderId }) => {
+    const handlePcmPayload = ({ pcm, sr, senderId, webrtcOwnerId }) => {
       const myId = String(user?.instituteId || (isTrainer ? 'RW-TRN-104' : 'RW-STU-2026')).trim().toUpperCase();
       const sId = String(senderId || '').trim().toUpperCase();
+      const ownerUpper = String(webrtcOwnerId || sId || '').trim().toUpperCase();
       if (sId && sId === myId) return;
-      // Never play Trainer's own Android system/media capture back on Trainer device (prevents infinite echo/surround loop)
-      if (isTrainer && (sId === 'RW-MEDIA-AUDIO' || sId === 'RW-SYSTEM-AUDIO')) return;
-      // Skip Socket PCM if WebRTC Opus audio is already live for this sender (zero double-voice/surround)
+      if (ownerUpper && ownerUpper === myId) return;
+      // Never play Trainer's own system/media capture back on Trainer device (prevents infinite echo/surround loop)
+      if (isTrainer && (sId === 'RW-MEDIA-AUDIO' || sId === 'RW-WEB-MEDIA-AUDIO' || sId === 'RW-SYSTEM-AUDIO')) return;
+      // Skip Socket PCM if WebRTC Opus audio is already live for this sender or WebRTC media owner (zero double-voice/surround)
       if (sId && webrtcConnectedPeersRef.current.has(sId)) return;
+      if (ownerUpper && webrtcConnectedPeersRef.current.has(ownerUpper)) return;
       if (pcm) {
-        playPcmChunk(pcm, sr);
+        playPcmChunk(pcm, sr, sId || 'DEFAULT');
       }
     };
 
@@ -1002,9 +1009,10 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       const myId = String(user?.instituteId || (isTrainer ? 'RW-TRN-104' : 'RW-STU-2026')).trim().toUpperCase();
       const sId = String(senderId || '').trim().toUpperCase();
       if (sId && sId === myId) return;
-      if (isTrainer && (sId === 'RW-MEDIA-AUDIO' || sId === 'RW-SYSTEM-AUDIO')) return;
+      if (isTrainer && (sId === 'RW-MEDIA-AUDIO' || sId === 'RW-WEB-MEDIA-AUDIO' || sId === 'RW-SYSTEM-AUDIO')) return;
+      if (sId && webrtcConnectedPeersRef.current.has(sId)) return;
       if (audio) {
-        playAudioChunkFast(audio);
+        playAudioChunkFast(audio, sId || 'DEFAULT');
       }
     };
 
@@ -1053,7 +1061,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         const ics = pc.iceConnectionState;
         if (cs === 'connected' || ics === 'connected' || ics === 'completed') {
           webrtcConnectedPeersRef.current.add(remoteIdUpper);
-        } else if (cs === 'failed' || cs === 'closed' || cs === 'disconnected' || ics === 'failed' || ics === 'closed') {
+        } else if (cs === 'failed' || cs === 'closed' || ics === 'failed' || ics === 'closed') {
           webrtcConnectedPeersRef.current.delete(remoteIdUpper);
         }
       };
@@ -1200,9 +1208,6 @@ export default function LiveClassRoom({ user, session, onLeave }) {
             senderName: myDisplayName,
           });
         }
-      } else {
-        // Ensure student links WebRTC audio with default Trainer ID immediately
-        connectStarRtcPeer('RW-TRN-104', 'trainer');
       }
       socket.emit('webrtc_ready', {
         roomId,

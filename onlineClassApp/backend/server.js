@@ -2651,7 +2651,7 @@ io.on('connection', (socket) => {
     socket.to(rId).emit('audio_chunk', { audio, senderId });
   });
 
-  socket.on('pcm_audio', ({ roomId, pcm, sr, senderId }) => {
+  socket.on('pcm_audio', ({ roomId, pcm, sr, senderId, webrtcOwnerId }) => {
     const rId = roomId || socket.roomId || 'SES-LIVE-101';
     const room = liveRooms[rId];
     const sKey = normId(senderId || socket.user?.instituteId);
@@ -2659,7 +2659,7 @@ io.on('connection', (socket) => {
       return;
     }
     if (pcm) {
-      socket.to(rId).emit('pcm_audio', { pcm, sr, senderId });
+      socket.to(rId).emit('pcm_audio', webrtcOwnerId ? { pcm, sr, senderId, webrtcOwnerId } : { pcm, sr, senderId });
     }
   });
 
@@ -2866,7 +2866,7 @@ voiceNs.on('connection', (vSocket) => {
     }
   });
 
-  vSocket.on('pcm_audio', ({ roomId, pcm, sr, senderId } = {}) => {
+  vSocket.on('pcm_audio', ({ roomId, pcm, sr, senderId, webrtcOwnerId } = {}) => {
     const rId = roomId || vSocket.roomId || 'SES-LIVE-101';
     const room = liveRooms[rId];
     const sKey = normId(senderId || vSocket.instituteId);
@@ -2874,7 +2874,7 @@ voiceNs.on('connection', (vSocket) => {
       return;
     }
     if (pcm) {
-      vSocket.to(rId).emit('pcm_audio', { pcm, sr, senderId });
+      vSocket.to(rId).emit('pcm_audio', webrtcOwnerId ? { pcm, sr, senderId, webrtcOwnerId } : { pcm, sr, senderId });
     }
   });
 
