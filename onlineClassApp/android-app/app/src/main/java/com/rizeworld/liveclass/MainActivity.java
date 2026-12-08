@@ -152,10 +152,19 @@ public class MainActivity extends Activity {
                 MainActivity.this.filePathCallback = filePathCallback;
 
                 try {
+                    String mime = "*/*";
+                    if (fileChooserParams != null && fileChooserParams.getAcceptTypes() != null) {
+                        for (String t : fileChooserParams.getAcceptTypes()) {
+                            if (t != null && t.toLowerCase().contains("image")) {
+                                mime = "image/*";
+                                break;
+                            }
+                        }
+                    }
                     Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
                     intent.addCategory(Intent.CATEGORY_OPENABLE);
-                    intent.setType("*/*");
-                    startActivityForResult(Intent.createChooser(intent, "Select Class Notes File"), REQ_FILE_CHOOSER);
+                    intent.setType(mime);
+                    startActivityForResult(Intent.createChooser(intent, "image/*".equals(mime) ? "Select Image" : "Select Class Notes File"), REQ_FILE_CHOOSER);
                     return true;
                 } catch (Exception e) {
                     MainActivity.this.filePathCallback = null;

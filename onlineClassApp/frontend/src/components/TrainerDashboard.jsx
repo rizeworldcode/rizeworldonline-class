@@ -97,7 +97,7 @@ function TrainerAvatarContent({
   );
 }
 
-function HeroCutoutPicker({ bannerImage, onUpload, onReset }) {
+function HeroCutoutPicker({ bannerImage, onUpload, onSelectPreset, onReset }) {
   const [previewErr, setPreviewErr] = useState(false);
 
   useEffect(() => {
@@ -105,6 +105,8 @@ function HeroCutoutPicker({ bannerImage, onUpload, onReset }) {
   }, [bannerImage]);
 
   const previewSrc = bannerImage ? normalizeAssetUrl(bannerImage, '') : '';
+  const presetUrl = './assets/hero_mentor_cutout.png';
+  const isPresetSelected = previewSrc === presetUrl || bannerImage === '/assets/hero_mentor_cutout.png';
   return (
     <div className="space-y-1.5 pt-1 border-t border-slate-100">
       <div className="flex items-center justify-between gap-2">
@@ -136,15 +138,33 @@ function HeroCutoutPicker({ bannerImage, onUpload, onReset }) {
             </div>
           )}
         </div>
-        <div className="flex-1 min-w-0 space-y-1">
+        <div className="flex-1 min-w-0 space-y-1.5">
           <p className="text-[10px] font-semibold text-slate-500 leading-snug">
-            Transparent PNG upload karein — isse Trainer ki profile photo change nahi hogi.
+            Cutout select karein ya Transparent PNG upload karein — isse Trainer ki profile photo change nahi hogi.
           </p>
-          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:border-[#005FE6] text-[11px] font-bold text-slate-700 cursor-pointer shadow-2xs transition-colors">
-            <FiUploadCloud size={13} className="text-[#005FE6]" />
-            <span>{bannerImage ? 'Change Cutout PNG' : 'Upload Cutout PNG'}</span>
-            <input type="file" accept="image/png,image/*" className="hidden" onChange={onUpload} />
-          </label>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {onSelectPreset && (
+              <button
+                type="button"
+                onClick={() => onSelectPreset(presetUrl)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer shadow-2xs transition-colors ${
+                  isPresetSelected
+                    ? 'bg-[#005FE6] text-white border-[#005FE6]'
+                    : 'bg-white text-slate-700 border-slate-200 hover:border-[#005FE6]'
+                }`}
+              >
+                <span className="w-4 h-4 rounded-md bg-gradient-to-br from-[#003882] to-[#0A5CD6] overflow-hidden flex items-end justify-center shrink-0">
+                  <img src={presetUrl} alt="Mentor Cutout" className="w-full h-full object-contain object-bottom" />
+                </span>
+                <span>{isPresetSelected ? 'Mentor Selected' : 'Use Mentor Cutout'}</span>
+              </button>
+            )}
+            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:border-[#005FE6] text-[11px] font-bold text-slate-700 cursor-pointer shadow-2xs transition-colors">
+              <FiUploadCloud size={13} className="text-[#005FE6]" />
+              <span>{bannerImage ? 'Change Cutout PNG' : 'Upload Cutout PNG'}</span>
+              <input type="file" accept="image/png,image/*" className="hidden" onChange={onUpload} />
+            </label>
+          </div>
         </div>
       </div>
     </div>
@@ -2201,6 +2221,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
 
               <HeroCutoutPicker
                 bannerImage={scheduleForm.bannerImage}
+                onSelectPreset={(url) => setScheduleForm((prev) => ({ ...prev, bannerImage: url }))}
                 onUpload={(e) =>
                   handleBannerCutoutUpload(e, (url) =>
                     setScheduleForm((prev) => ({ ...prev, bannerImage: url }))
@@ -2337,6 +2358,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
 
               <HeroCutoutPicker
                 bannerImage={rescheduleForm.bannerImage}
+                onSelectPreset={(url) => setRescheduleForm((prev) => ({ ...prev, bannerImage: url }))}
                 onUpload={(e) =>
                   handleBannerCutoutUpload(e, (url) =>
                     setRescheduleForm((prev) => ({ ...prev, bannerImage: url }))
