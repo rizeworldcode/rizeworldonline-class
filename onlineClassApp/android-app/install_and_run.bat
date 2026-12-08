@@ -19,19 +19,30 @@ echo Checking connected devices or running emulators...
 "%ADB%" devices
 
 echo.
-echo Installing APK to device/emulator...
-"%ADB%" install -r "%APK%"
-if !ERRORLEVEL! neq 0 (
-  echo [ERROR] Installation failed. Make sure an emulator is running.
+echo Installing APK to all connected devices/emulators...
+set /a COUNT=0
+for /f "tokens=1,2" %%a in ('"%ADB%" devices') do (
+  if "%%b"=="device" (
+    set /a COUNT+=1
+    echo Installing on %%a...
+    "%ADB%" -s %%a install -r "%APK%"
+    if !ERRORLEVEL! neq 0 (
+      echo [ERROR] Installation failed on %%a.
+      pause
+      exit /b 1
+    )
+    echo Restarting RizeWorld Live Class fresh on %%a...
+    "%ADB%" -s %%a shell am force-stop com.rizeworld.liveclass
+    "%ADB%" -s %%a shell am start -n com.rizeworld.liveclass/.MainActivity
+  )
+)
+
+if !COUNT! equ 0 (
+  echo [ERROR] No running device or emulator found. Start emulators first.
   pause
   exit /b 1
 )
 
 echo.
-echo Restarting RizeWorld Live Class fresh...
-"%ADB%" shell am force-stop com.rizeworld.liveclass
-"%ADB%" shell am start -n com.rizeworld.liveclass/.MainActivity
-
-echo.
-echo App launched successfully!
+echo App launched successfully on !COUNT! device(s^)/emulator(s^)!
 pause
