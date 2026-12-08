@@ -265,6 +265,10 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
   const [heroBannerError, setHeroBannerError] = useState(false);
 
   useEffect(() => {
+    setHeroBannerError(false);
+  }, [liveSession?.bannerImage, upcomingSessions]);
+
+  useEffect(() => {
     if (isSessionsLoading) return;
     try {
       localStorage.setItem(
@@ -1766,6 +1770,14 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                             className="px-3.5 py-2 rounded-full bg-rose-500/90 hover:bg-rose-600 text-white font-bold text-xs shadow-md active:scale-95 transition-all cursor-pointer"
                           >
                             End Live
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openRescheduleModal(liveSession)}
+                            className="px-3.5 py-2 rounded-full bg-white/15 hover:bg-white/25 text-white font-bold text-[11px] sm:text-xs border border-white/25 active:scale-95 transition-all cursor-pointer inline-flex items-center gap-1"
+                          >
+                            <FiEdit3 size={12} />
+                            <span>Edit Card</span>
                           </button>
                         </>
                       ) : nextScheduled ? (
