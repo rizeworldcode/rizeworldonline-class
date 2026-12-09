@@ -97,6 +97,7 @@ export default function TrainerMeetStudio({
   isLocalScreenSharing = false,
   screenPresenterName = '',
   sharedScreenFrame,
+  bindScreenImgRef,
   uploadedFileName,
   activeStudentCameras,
   localVideoRef,
@@ -965,6 +966,7 @@ export default function TrainerMeetStudio({
               <div className="flex-1 w-full rounded-2xl overflow-hidden bg-black border border-white/10 flex items-center justify-center">
                 {sharedScreenFrame ? (
                   <img
+                    ref={bindScreenImgRef}
                     src={sharedScreenFrame}
                     alt="Shared Screen"
                     className="max-w-full max-h-full object-contain"

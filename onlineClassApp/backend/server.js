@@ -1655,6 +1655,7 @@ app.get('/api/sessions/:sessionId/live-state', (req, res) => {
   const room = getOrCreateLiveRoom(sessionId);
   const screenRoom = findActiveScreenRoom(sessionId);
   const sharing = !!(screenRoom.isScreenSharing && screenRoom.latestScreenFrame);
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   return res.json({
     success: true,
     mode: sharing && room.mode !== 'whiteboard' ? 'screen' : (room.mode || 'video'),
@@ -2108,6 +2109,7 @@ function publishScreenFrameToRoom(sessionId, { frame, seq, presenterId, presente
   ) {
     return false;
   }
+  const prevMode = room.mode;
   room.isScreenSharing = true;
   room.latestScreenFrame = frame;
   room.screenFrameSeq = frameSeq > 0 ? frameSeq : (room.screenFrameSeq || 0) + 1;
@@ -2125,10 +2127,14 @@ function publishScreenFrameToRoom(sessionId, { frame, seq, presenterId, presente
     presenterName: room.screenPresenterName || '',
     presenterRole: room.screenPresenterRole || 'trainer',
   };
-  io.to(sessionId).emit('mode_switched', { mode: 'screen' });
+  if (prevMode !== 'screen') {
+    io.to(sessionId).emit('mode_switched', { mode: 'screen' });
+  }
   io.to(sessionId).emit('screen_frame', payload);
   if (sessionId !== 'SES-LIVE-101') {
-    io.to('SES-LIVE-101').emit('mode_switched', { mode: 'screen' });
+    if (prevMode !== 'screen') {
+      io.to('SES-LIVE-101').emit('mode_switched', { mode: 'screen' });
+    }
     io.to('SES-LIVE-101').emit('screen_frame', payload);
   }
   return true;
@@ -2163,7 +2169,11 @@ function emitInternalMediaPcmToRoom(sessionId, pcmBuf, sampleRate = 24000, seq =
   const targetMainRoom = isMediaRelay ? `${sessionId}_students` : sessionId;
   const payload = { pcm: pcmBuf, sr: Number(sampleRate) || 24000, seq: Number(seq) || 0, senderId };
   voiceNs.to(targetVoiceRoom).emit('pcm_audio', payload);
-  io.to(targetMainRoom).emit('pcm_audio', payload);
+  // Only fall back to main socket if no /voice clients are connected in this room (prevents duplicate bandwidth on main socket)
+  const voiceRoomSize = voiceNs.adapter?.rooms?.get(targetVoiceRoom)?.size || 0;
+  if (voiceRoomSize === 0) {
+    io.to(targetMainRoom).emit('pcm_audio', payload);
+  }
 }
 
 // POST /api/sessions/:sessionId/screen-frame - Receives frames directly from Android Native Foreground Service or Browser/File Share
@@ -2188,6 +2198,9 @@ app.get('/api/sessions/:sessionId/screen-frame', (req, res) => {
   const { sessionId } = req.params;
   const screenRoom = findActiveScreenRoom(sessionId);
   const sharing = !!(screenRoom.isScreenSharing && screenRoom.latestScreenFrame);
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
   return res.json({
     success: true,
     active: sharing,

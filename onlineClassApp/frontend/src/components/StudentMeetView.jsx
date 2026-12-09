@@ -72,6 +72,7 @@ export default function StudentMeetView({
   setMainMode,
   screenPresenterName = '',
   sharedScreenFrame,
+  bindScreenImgRef,
   remoteVideoFrame,
   remoteTrainerCameraOn,
   remoteTrainerMicOn,
@@ -483,6 +484,7 @@ export default function StudentMeetView({
               {mainMode !== 'whiteboard' && (mainMode === 'screen' || Boolean(sharedScreenFrame)) ? (
                 sharedScreenFrame ? (
                   <img
+                    ref={bindScreenImgRef}
                     src={sharedScreenFrame}
                     alt={`${screenPresenterName || trainerName} Presenting`}
                     className="w-full h-full object-contain pointer-events-none select-none"

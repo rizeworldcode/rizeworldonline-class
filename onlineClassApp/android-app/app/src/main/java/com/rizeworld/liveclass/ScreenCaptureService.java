@@ -114,15 +114,233 @@ public class ScreenCaptureService extends Service {
     private boolean isFrameUploadLoopRunning = false;
     private long frameSeqCounter = 0L;
 
-    // Native Persistent Binary WebSocket (/native-stream) for zero-stutter Reel audio & real-time screen
-    private final Object wsConnectLock = new Object();
-    private final Object wsWriteLock = new Object();
+    // Dual Persistent Binary WebSockets (/native-stream) so large JPEG frames NEVER block 24kHz audio
     private final SecureRandom wsRandom = new SecureRandom();
-    private volatile Socket wsSocket = null;
-    private volatile OutputStream wsOut = null;
-    private volatile boolean wsConnected = false;
-    private volatile long lastWsAttemptAt = 0L;
-    private volatile boolean wsConnecting = false;
+    private final WsChannel screenWs = new WsChannel("screen", 32768);
+    private final WsChannel audioWs = new WsChannel("audio", 16384);
+
+    private class WsChannel {
+        final String channelName;
+        final int sendBufferBytes;
+        final Object connectLock = new Object();
+        final Object writeLock = new Object();
+        volatile Socket socket = null;
+        volatile OutputStream out = null;
+        volatile boolean connected = false;
+        volatile boolean connecting = false;
+        volatile long lastAttemptAt = 0L;
+
+        WsChannel(String channelName, int sendBufferBytes) {
+            this.channelName = channelName;
+            this.sendBufferBytes = sendBufferBytes;
+        }
+
+        void close() {
+            connected = false;
+            Socket s = socket;
+            socket = null;
+            out = null;
+            if (s != null) {
+                try {
+                    s.close();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+
+        void connectAsync() {
+            if (!isRunning) return;
+            long now = System.currentTimeMillis();
+            if (connected || connecting || (now - lastAttemptAt < 2500L)) {
+                return;
+            }
+            synchronized (connectLock) {
+                if (connected || connecting || (System.currentTimeMillis() - lastAttemptAt < 2500L)) {
+                    return;
+                }
+                connecting = true;
+                lastAttemptAt = System.currentTimeMillis();
+            }
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        String targetBase = (serverUrl != null && !serverUrl.isEmpty())
+                                ? serverUrl
+                                : "https://backend.rizeworldclasses.in";
+                        URI uri = new URI(targetBase);
+                        boolean useTls = "https".equalsIgnoreCase(uri.getScheme());
+                        String host = uri.getHost();
+                        if (host == null || host.isEmpty()) return;
+                        int port = uri.getPort() > 0 ? uri.getPort() : (useTls ? 443 : 80);
+                        String hostHeader = (uri.getPort() > 0 && port != 80 && port != 443)
+                                ? (host + ":" + port)
+                                : host;
+
+                        Socket sock;
+                        if (useTls) {
+                            sock = SSLSocketFactory.getDefault().createSocket();
+                            sock.connect(new InetSocketAddress(host, port), 3500);
+                            ((SSLSocket) sock).startHandshake();
+                        } else {
+                            sock = new Socket();
+                            sock.connect(new InetSocketAddress(host, port), 2500);
+                        }
+                        sock.setTcpNoDelay(true);
+                        try {
+                            sock.setSendBufferSize(sendBufferBytes);
+                        } catch (Exception ignored) {
+                        }
+                        sock.setSoTimeout(30000);
+
+                        byte[] nonce = new byte[16];
+                        wsRandom.nextBytes(nonce);
+                        String wsKey = Base64.encodeToString(nonce, Base64.NO_WRAP);
+                        String query = "channel=" + URLEncoder.encode(channelName, "UTF-8")
+                                + "&roomId=" + URLEncoder.encode(roomId != null ? roomId : "SES-LIVE-101", "UTF-8")
+                                + "&presenterId=" + URLEncoder.encode(presenterId != null ? presenterId : "", "UTF-8")
+                                + "&presenterName=" + URLEncoder.encode(presenterName != null ? presenterName : "", "UTF-8")
+                                + "&presenterRole=" + URLEncoder.encode(presenterRole != null ? presenterRole : "trainer", "UTF-8");
+
+                        String req = "GET /native-stream?" + query + " HTTP/1.1\r\n"
+                                + "Host: " + hostHeader + "\r\n"
+                                + "Upgrade: websocket\r\n"
+                                + "Connection: Upgrade\r\n"
+                                + "Sec-WebSocket-Key: " + wsKey + "\r\n"
+                                + "Sec-WebSocket-Version: 13\r\n\r\n";
+
+                        OutputStream outStream = sock.getOutputStream();
+                        outStream.write(req.getBytes(StandardCharsets.US_ASCII));
+                        outStream.flush();
+
+                        InputStream in = sock.getInputStream();
+                        ByteArrayOutputStream hdrBuf = new ByteArrayOutputStream();
+                        int state = 0;
+                        int b;
+                        while (hdrBuf.size() < 4096 && (b = in.read()) != -1) {
+                            hdrBuf.write(b);
+                            if ((state == 0 && b == '\r') || (state == 2 && b == '\r')) state++;
+                            else if ((state == 1 && b == '\n') || (state == 3 && b == '\n')) state++;
+                            else state = (b == '\r') ? 1 : 0;
+                            if (state == 4) break;
+                        }
+                        String statusResp = new String(hdrBuf.toByteArray(), StandardCharsets.US_ASCII);
+                        if (!statusResp.startsWith("HTTP/1.1 101") && !statusResp.startsWith("HTTP/1.0 101")) {
+                            sock.close();
+                            return;
+                        }
+
+                        sock.setSoTimeout(0);
+                        socket = sock;
+                        out = outStream;
+                        connected = true;
+                        android.util.Log.i("RizeScreenShare", "Native WS (" + channelName + ") connected to " + hostHeader);
+
+                        final InputStream wsIn = in;
+                        final Socket activeSock = sock;
+                        new Thread(new Runnable() {
+                            @Override
+                            public void run() {
+                                try {
+                                    while (isRunning && connected && socket == activeSock) {
+                                        int h0 = wsIn.read();
+                                        if (h0 < 0) break;
+                                        int h1 = wsIn.read();
+                                        if (h1 < 0) break;
+                                        int op = h0 & 0x0f;
+                                        long len = h1 & 0x7f;
+                                        if (len == 126) {
+                                            int b2 = wsIn.read();
+                                            int b3 = wsIn.read();
+                                            if (b2 < 0 || b3 < 0) break;
+                                            len = ((b2 & 0xff) << 8) | (b3 & 0xff);
+                                        } else if (len == 127) {
+                                            len = 0;
+                                            for (int k = 0; k < 8; k++) {
+                                                int bx = wsIn.read();
+                                                if (bx < 0) return;
+                                                len = (len << 8) | (bx & 0xff);
+                                            }
+                                        }
+                                        byte[] pl = new byte[(int) Math.min(len, 65536)];
+                                        int readSoFar = 0;
+                                        while (readSoFar < pl.length) {
+                                            int r = wsIn.read(pl, readSoFar, pl.length - readSoFar);
+                                            if (r < 0) break;
+                                            readSoFar += r;
+                                        }
+                                        if (op == 0x8) break;
+                                        if (op == 0x9) {
+                                            sendFrame(0xA, pl, 0, pl.length);
+                                        }
+                                    }
+                                } catch (Exception ignored) {
+                                } finally {
+                                    if (socket == activeSock) {
+                                        close();
+                                    }
+                                }
+                            }
+                        }, "RizeWsReader-" + channelName).start();
+                    } catch (Exception e) {
+                        android.util.Log.w("RizeScreenShare", "WS (" + channelName + ") fallback to HTTP: " + e.getMessage());
+                        close();
+                    } finally {
+                        connecting = false;
+                    }
+                }
+            }, "RizeWsConnect-" + channelName).start();
+        }
+
+        boolean sendFrame(int opcode, byte[] payload, int offset, int length) {
+            if (!connected || out == null) return false;
+            try {
+                int hdrLen;
+                if (length <= 125) hdrLen = 2;
+                else if (length <= 65535) hdrLen = 4;
+                else hdrLen = 10;
+
+                byte[] frame = new byte[hdrLen + 4 + length];
+                frame[0] = (byte) (0x80 | (opcode & 0x0f));
+                if (length <= 125) {
+                    frame[1] = (byte) (0x80 | length);
+                } else if (length <= 65535) {
+                    frame[1] = (byte) (0x80 | 126);
+                    frame[2] = (byte) ((length >> 8) & 0xff);
+                    frame[3] = (byte) (length & 0xff);
+                } else {
+                    frame[1] = (byte) (0x80 | 127);
+                    long lLen = length;
+                    for (int i = 0; i < 8; i++) {
+                        frame[2 + i] = (byte) ((lLen >>> (56 - i * 8)) & 0xff);
+                    }
+                }
+
+                byte[] mask = new byte[4];
+                wsRandom.nextBytes(mask);
+                int maskPos = hdrLen;
+                frame[maskPos] = mask[0];
+                frame[maskPos + 1] = mask[1];
+                frame[maskPos + 2] = mask[2];
+                frame[maskPos + 3] = mask[3];
+
+                int bodyPos = maskPos + 4;
+                for (int i = 0; i < length; i++) {
+                    frame[bodyPos + i] = (byte) (payload[offset + i] ^ mask[i & 3]);
+                }
+
+                synchronized (writeLock) {
+                    if (!connected || out == null) return false;
+                    out.write(frame);
+                    out.flush();
+                }
+                return true;
+            } catch (Exception e) {
+                close();
+                return false;
+            }
+        }
+    }
 
     // Internal Device / Social Media Video Audio Capture
     private AudioRecord audioRecord;
@@ -692,9 +910,9 @@ public class ScreenCaptureService extends Service {
             DisplayMetrics metrics = new DisplayMetrics();
             wm.getDefaultDisplay().getRealMetrics(metrics);
 
-            final int targetWidth = metrics.widthPixels > metrics.heightPixels ? 800 : 520;
+            final int targetWidth = metrics.widthPixels > metrics.heightPixels ? 640 : 384;
             final int targetHeight = Math.max(
-                    360,
+                    320,
                     (int) (((float) metrics.heightPixels / (float) metrics.widthPixels) * targetWidth));
             final int density = metrics.densityDpi;
 
@@ -711,7 +929,8 @@ public class ScreenCaptureService extends Service {
                 isFrameUploadLoopRunning = false;
             }
             isRunning = true;
-            connectNativeWsAsync();
+            screenWs.connectAsync();
+            audioWs.connectAsync();
 
             imageReader = ImageReader.newInstance(targetWidth, targetHeight, PixelFormat.RGBA_8888, 3);
             imageReader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
@@ -731,7 +950,7 @@ public class ScreenCaptureService extends Service {
                         }
 
                         long now = System.currentTimeMillis();
-                        if (now - lastFrameTime < 90) {
+                        if (now - lastFrameTime < 85) {
                             return;
                         }
                         lastFrameTime = now;
@@ -754,7 +973,7 @@ public class ScreenCaptureService extends Service {
                         }
 
                         ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                        cropped.compress(Bitmap.CompressFormat.JPEG, 50, baos);
+                        cropped.compress(Bitmap.CompressFormat.JPEG, 38, baos);
                         cropped.recycle();
 
                         final byte[] jpegBytes = baos.toByteArray();
@@ -837,208 +1056,6 @@ public class ScreenCaptureService extends Service {
 
     private boolean isLocalDevHost(String h) {
         return h != null && (h.contains("192.168.") || h.contains("10.0.2.2"));
-    }
-
-    private void closeNativeWs() {
-        wsConnected = false;
-        Socket s = wsSocket;
-        wsSocket = null;
-        wsOut = null;
-        if (s != null) {
-            try {
-                s.close();
-            } catch (Exception ignored) {
-            }
-        }
-    }
-
-    private void connectNativeWsAsync() {
-        if (!isRunning) return;
-        long now = System.currentTimeMillis();
-        if (wsConnected || wsConnecting || (now - lastWsAttemptAt < 2500L)) {
-            return;
-        }
-        synchronized (wsConnectLock) {
-            if (wsConnected || wsConnecting || (System.currentTimeMillis() - lastWsAttemptAt < 2500L)) {
-                return;
-            }
-            wsConnecting = true;
-            lastWsAttemptAt = System.currentTimeMillis();
-        }
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    String targetBase = (serverUrl != null && !serverUrl.isEmpty())
-                            ? serverUrl
-                            : "https://backend.rizeworldclasses.in";
-                    URI uri = new URI(targetBase);
-                    boolean useTls = "https".equalsIgnoreCase(uri.getScheme());
-                    String host = uri.getHost();
-                    if (host == null || host.isEmpty()) return;
-                    int port = uri.getPort() > 0 ? uri.getPort() : (useTls ? 443 : 80);
-                    String hostHeader = (uri.getPort() > 0 && port != 80 && port != 443)
-                            ? (host + ":" + port)
-                            : host;
-
-                    Socket sock;
-                    if (useTls) {
-                        sock = SSLSocketFactory.getDefault().createSocket();
-                        sock.connect(new InetSocketAddress(host, port), 3500);
-                        ((SSLSocket) sock).startHandshake();
-                    } else {
-                        sock = new Socket();
-                        sock.connect(new InetSocketAddress(host, port), 2500);
-                    }
-                    sock.setTcpNoDelay(true);
-                    sock.setSoTimeout(30000);
-
-                    byte[] nonce = new byte[16];
-                    wsRandom.nextBytes(nonce);
-                    String wsKey = Base64.encodeToString(nonce, Base64.NO_WRAP);
-                    String query = "roomId=" + URLEncoder.encode(roomId != null ? roomId : "SES-LIVE-101", "UTF-8")
-                            + "&presenterId=" + URLEncoder.encode(presenterId != null ? presenterId : "", "UTF-8")
-                            + "&presenterName=" + URLEncoder.encode(presenterName != null ? presenterName : "", "UTF-8")
-                            + "&presenterRole=" + URLEncoder.encode(presenterRole != null ? presenterRole : "trainer", "UTF-8");
-
-                    String req = "GET /native-stream?" + query + " HTTP/1.1\r\n"
-                            + "Host: " + hostHeader + "\r\n"
-                            + "Upgrade: websocket\r\n"
-                            + "Connection: Upgrade\r\n"
-                            + "Sec-WebSocket-Key: " + wsKey + "\r\n"
-                            + "Sec-WebSocket-Version: 13\r\n\r\n";
-
-                    OutputStream out = sock.getOutputStream();
-                    out.write(req.getBytes(StandardCharsets.US_ASCII));
-                    out.flush();
-
-                    InputStream in = sock.getInputStream();
-                    ByteArrayOutputStream hdrBuf = new ByteArrayOutputStream();
-                    int state = 0;
-                    int b;
-                    while (hdrBuf.size() < 4096 && (b = in.read()) != -1) {
-                        hdrBuf.write(b);
-                        if ((state == 0 && b == '\r') || (state == 2 && b == '\r')) state++;
-                        else if ((state == 1 && b == '\n') || (state == 3 && b == '\n')) state++;
-                        else state = (b == '\r') ? 1 : 0;
-                        if (state == 4) break;
-                    }
-                    String statusResp = new String(hdrBuf.toByteArray(), StandardCharsets.US_ASCII);
-                    if (!statusResp.startsWith("HTTP/1.1 101") && !statusResp.startsWith("HTTP/1.0 101")) {
-                        sock.close();
-                        return;
-                    }
-
-                    sock.setSoTimeout(0);
-                    wsSocket = sock;
-                    wsOut = out;
-                    wsConnected = true;
-                    android.util.Log.i("RizeScreenShare", "Native Binary WebSocket connected to " + hostHeader);
-
-                    // Reader loop: handle server Ping/Close and detect disconnects immediately
-                    final InputStream wsIn = in;
-                    final Socket activeSock = sock;
-                    new Thread(new Runnable() {
-                        @Override
-                        public void run() {
-                            try {
-                                while (isRunning && wsConnected && wsSocket == activeSock) {
-                                    int h0 = wsIn.read();
-                                    if (h0 < 0) break;
-                                    int h1 = wsIn.read();
-                                    if (h1 < 0) break;
-                                    int op = h0 & 0x0f;
-                                    long len = h1 & 0x7f;
-                                    if (len == 126) {
-                                        int b2 = wsIn.read();
-                                        int b3 = wsIn.read();
-                                        if (b2 < 0 || b3 < 0) break;
-                                        len = ((b2 & 0xff) << 8) | (b3 & 0xff);
-                                    } else if (len == 127) {
-                                        len = 0;
-                                        for (int k = 0; k < 8; k++) {
-                                            int bx = wsIn.read();
-                                            if (bx < 0) return;
-                                            len = (len << 8) | (bx & 0xff);
-                                        }
-                                    }
-                                    byte[] pl = new byte[(int) Math.min(len, 65536)];
-                                    int readSoFar = 0;
-                                    while (readSoFar < pl.length) {
-                                        int r = wsIn.read(pl, readSoFar, pl.length - readSoFar);
-                                        if (r < 0) break;
-                                        readSoFar += r;
-                                    }
-                                    if (op == 0x8) break;
-                                    if (op == 0x9) {
-                                        sendWsFrame(0xA, pl, 0, pl.length);
-                                    }
-                                }
-                            } catch (Exception ignored) {
-                            } finally {
-                                if (wsSocket == activeSock) {
-                                    closeNativeWs();
-                                }
-                            }
-                        }
-                    }, "RizeWsReader").start();
-                } catch (Exception e) {
-                    android.util.Log.w("RizeScreenShare", "Native WS fallback to HTTP: " + e.getMessage());
-                    closeNativeWs();
-                } finally {
-                    wsConnecting = false;
-                }
-            }
-        }, "RizeWsConnect").start();
-    }
-
-    private boolean sendWsFrame(int opcode, byte[] payload, int offset, int length) {
-        if (!wsConnected || wsOut == null) return false;
-        try {
-            int hdrLen;
-            if (length <= 125) hdrLen = 2;
-            else if (length <= 65535) hdrLen = 4;
-            else hdrLen = 10;
-
-            byte[] frame = new byte[hdrLen + 4 + length];
-            frame[0] = (byte) (0x80 | (opcode & 0x0f));
-            if (length <= 125) {
-                frame[1] = (byte) (0x80 | length);
-            } else if (length <= 65535) {
-                frame[1] = (byte) (0x80 | 126);
-                frame[2] = (byte) ((length >> 8) & 0xff);
-                frame[3] = (byte) (length & 0xff);
-            } else {
-                frame[1] = (byte) (0x80 | 127);
-                long lLen = length;
-                for (int i = 0; i < 8; i++) {
-                    frame[2 + i] = (byte) ((lLen >>> (56 - i * 8)) & 0xff);
-                }
-            }
-
-            byte[] mask = new byte[4];
-            wsRandom.nextBytes(mask);
-            int maskPos = hdrLen;
-            frame[maskPos] = mask[0];
-            frame[maskPos + 1] = mask[1];
-            frame[maskPos + 2] = mask[2];
-            frame[maskPos + 3] = mask[3];
-
-            int bodyPos = maskPos + 4;
-            for (int i = 0; i < length; i++) {
-                frame[bodyPos + i] = (byte) (payload[offset + i] ^ mask[i & 3]);
-            }
-
-            synchronized (wsWriteLock) {
-                if (!wsConnected || wsOut == null) return false;
-                wsOut.write(frame);
-                wsOut.flush();
-            }
-            return true;
-        } catch (Exception e) {
-            closeNativeWs();
-            return false;
-        }
     }
 
     private boolean postJsonWithKeepAlive(String endpointPath, String jsonPayload, int connectTimeoutMs, int readTimeoutMs, boolean logUpload) {
@@ -1141,8 +1158,8 @@ public class ScreenCaptureService extends Service {
     private void sendStopFrameSignalAsync() {
         final String targetRoom = roomId;
         byte[] stopPkt = new byte[] { 0x03 };
-        if (wsConnected) {
-            sendWsFrame(0x2, stopPkt, 0, stopPkt.length);
+        if (screenWs.connected) {
+            screenWs.sendFrame(0x2, stopPkt, 0, stopPkt.length);
         }
         new Thread(new Runnable() {
             @Override
@@ -1185,11 +1202,11 @@ public class ScreenCaptureService extends Service {
                         }
                     }
                     long seq = ++frameSeqCounter;
-                    if (!wsConnected) {
-                        connectNativeWsAsync();
+                    if (!screenWs.connected) {
+                        screenWs.connectAsync();
                     }
                     boolean sentViaWs = false;
-                    if (wsConnected) {
+                    if (screenWs.connected) {
                         byte[] pkt = new byte[5 + frameToSend.length];
                         pkt[0] = 0x01;
                         pkt[1] = (byte) ((seq >>> 24) & 0xff);
@@ -1197,10 +1214,10 @@ public class ScreenCaptureService extends Service {
                         pkt[3] = (byte) ((seq >>> 8) & 0xff);
                         pkt[4] = (byte) (seq & 0xff);
                         System.arraycopy(frameToSend, 0, pkt, 5, frameToSend.length);
-                        sentViaWs = sendWsFrame(0x2, pkt, 0, pkt.length);
+                        sentViaWs = screenWs.sendFrame(0x2, pkt, 0, pkt.length);
                         if (sentViaWs && !hasLoggedFirstUpload) {
                             hasLoggedFirstUpload = true;
-                            android.util.Log.i("RizeScreenShare", "First binary WS screen frame streamed!");
+                            android.util.Log.i("RizeScreenShare", "First binary WS (screen) frame streamed!");
                         }
                     }
                     if (!sentViaWs) {
@@ -1392,11 +1409,11 @@ public class ScreenCaptureService extends Service {
         audioNetworkExecutor.execute(new Runnable() {
             @Override
             public void run() {
-                if (!wsConnected) {
-                    connectNativeWsAsync();
+                if (!audioWs.connected) {
+                    audioWs.connectAsync();
                 }
                 boolean sentViaWs = false;
-                if (wsConnected) {
+                if (audioWs.connected) {
                     final int sr = 24000;
                     byte[] pkt = new byte[9 + pcmBytes.length];
                     pkt[0] = 0x02;
@@ -1409,7 +1426,7 @@ public class ScreenCaptureService extends Service {
                     pkt[7] = (byte) ((sr >>> 8) & 0xff);
                     pkt[8] = (byte) (sr & 0xff);
                     System.arraycopy(pcmBytes, 0, pkt, 9, pcmBytes.length);
-                    sentViaWs = sendWsFrame(0x2, pkt, 0, pkt.length);
+                    sentViaWs = audioWs.sendFrame(0x2, pkt, 0, pkt.length);
                 }
                 if (!sentViaWs) {
                     String base64Pcm = Base64.encodeToString(pcmBytes, Base64.NO_WRAP);
@@ -1463,7 +1480,8 @@ public class ScreenCaptureService extends Service {
         });
         cleanupProjectionOnly();
         uploadFrameBytesToBackend(null, false);
-        closeNativeWs();
+        screenWs.close();
+        audioWs.close();
         MainActivity.notifyJsScreenShareState(false);
 
         if (wakeLock != null && wakeLock.isHeld()) {

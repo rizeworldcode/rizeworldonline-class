@@ -461,6 +461,39 @@ export default function LiveClassRoom({ user, session, onLeave }) {
   const [micVolume, setMicVolume] = useState(0); // 0 - 100 live mic level meter
   const [isSystemScreenSharing, setIsSystemScreenSharing] = useState(false);
   const [sharedScreenFrame, setSharedScreenFrame] = useState(null); // base64 image from MediaProjection or File
+  const latestScreenFrameRef = useRef(null);
+  const screenImgNodesRef = useRef(new Set());
+  const bindScreenImgRef = useCallback((el) => {
+    if (el) {
+      screenImgNodesRef.current.add(el);
+      if (latestScreenFrameRef.current && el.src !== latestScreenFrameRef.current) {
+        el.src = latestScreenFrameRef.current;
+      }
+    }
+  }, []);
+  const updateScreenFrameFast = useCallback((frame, forceState = false) => {
+    if (!frame) {
+      latestScreenFrameRef.current = null;
+      screenImgNodesRef.current.forEach((el) => {
+        if (el && el.isConnected) el.removeAttribute('src');
+      });
+      setSharedScreenFrame(null);
+      return;
+    }
+    latestScreenFrameRef.current = frame;
+    screenImgNodesRef.current.forEach((el) => {
+      if (!el || !el.isConnected) {
+        screenImgNodesRef.current.delete(el);
+      } else {
+        el.src = frame;
+      }
+    });
+    if (forceState) {
+      setSharedScreenFrame(frame);
+    } else {
+      setSharedScreenFrame((prev) => (prev ? prev : frame));
+    }
+  }, []);
   const [uploadedFileName, setUploadedFileName] = useState(''); // name of file shared from storage
   const [remoteVideoFrame, setRemoteVideoFrame] = useState(null); // base64 image from remote camera
   const [remoteTrainerCameraOn, setRemoteTrainerCameraOn] = useState(false);
@@ -1278,8 +1311,8 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       if (rSlide !== undefined) setWhiteboardSlide(rSlide || null);
       if (typeof isScreenSharing === 'boolean') setIsSystemScreenSharing(isScreenSharing);
       if (rPresenterName) setScreenPresenterName(rPresenterName);
-      if (latestScreenFrame) {
-        setSharedScreenFrame(latestScreenFrame);
+      if (latestScreenFrame && !latestScreenFrameRef.current && lastScreenSeqRef.current === 0) {
+        updateScreenFrameFast(latestScreenFrame);
         setIsSystemScreenSharing(true);
         setMainMode('screen');
       }
@@ -1425,7 +1458,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
           lastScreenSeqRef.current = frameSeq;
         }
         lastScreenSocketAtRef.current = Date.now();
-        setSharedScreenFrame(frame);
+        updateScreenFrameFast(frame);
         setIsSystemScreenSharing(true);
         if (presenterName) setScreenPresenterName(presenterName);
         setMainMode('screen');
@@ -1441,7 +1474,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         lastScreenSeqRef.current = 0;
         setIsLocalScreenSharing(false);
         isLocalScreenSharingRef.current = false;
-        setSharedScreenFrame(null);
+        updateScreenFrameFast(null);
         setScreenPresenterName('');
         setMainMode((m) => (m === 'screen' ? 'video' : m));
       }
@@ -2080,14 +2113,17 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         }
         if (data.isScreenSharing && data.latestScreenFrame) {
           setIsSystemScreenSharing(true);
-          setSharedScreenFrame(data.latestScreenFrame);
+          if (!latestScreenFrameRef.current || !(socketRef.current?.connected && Date.now() - lastScreenSocketAtRef.current < 2400)) {
+            updateScreenFrameFast(data.latestScreenFrame);
+          }
           if (data.screenPresenterName) setScreenPresenterName(data.screenPresenterName);
           if (mainModeRef.current !== 'whiteboard') {
             setMainMode('screen');
           }
         } else if (data.isScreenSharing === false && !isLocalScreenSharingRef.current) {
+          lastScreenSeqRef.current = 0;
           setIsSystemScreenSharing(false);
-          setSharedScreenFrame(null);
+          updateScreenFrameFast(null);
           setScreenPresenterName('');
           if (!isTrainer) {
             setMainMode((m) => (m === 'screen' && data.mode !== 'screen' ? data.mode || 'video' : m));
@@ -2968,7 +3004,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
     setIsLocalScreenSharing(false);
     isLocalScreenSharingRef.current = false;
     setIsSystemScreenSharing(false);
-    setSharedScreenFrame(null);
+    updateScreenFrameFast(null);
     setScreenPresenterName('');
     setUploadedFileName('');
     if (fileInputRef.current) fileInputRef.current.value = '';
@@ -2994,7 +3030,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       isLocalScreenSharingRef.current = true;
       setIsSystemScreenSharing(true);
       setScreenPresenterName(myDisplayName);
-      setSharedScreenFrame(base64Jpeg);
+      updateScreenFrameFast(base64Jpeg);
       setMainMode('screen');
     };
 
@@ -3015,7 +3051,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         micStreamRef.current?.getAudioTracks?.().forEach((t) => {
           t.enabled = true;
         });
-        setSharedScreenFrame(null);
+        updateScreenFrameFast(null);
         setScreenPresenterName('');
         pushScreenFrameToBackend(null, false);
         setMainMode('video');
@@ -3092,7 +3128,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
           if (pollSeq > 0) {
             lastScreenSeqRef.current = pollSeq;
           }
-          setSharedScreenFrame(data.frame);
+          updateScreenFrameFast(data.frame);
           setIsSystemScreenSharing(true);
           if (data.presenterName) setScreenPresenterName(data.presenterName);
           if (mainModeRef.current !== 'whiteboard') {
@@ -3101,7 +3137,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         } else if (data && data.active === false && isSystemScreenSharing && !isLocalScreenSharingRef.current) {
           lastScreenSeqRef.current = 0;
           setIsSystemScreenSharing(false);
-          setSharedScreenFrame(null);
+          updateScreenFrameFast(null);
           setScreenPresenterName('');
           setMainMode((m) => (m === 'screen' ? 'video' : m));
         }
@@ -3213,7 +3249,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
             }
             offCtx.drawImage(vid, 0, 0, tw, th);
             const frame = offCanvas.toDataURL('image/jpeg', 0.58);
-            setSharedScreenFrame(frame);
+            updateScreenFrameFast(frame);
             pushScreenFrameToBackend(frame, true);
           }
         }, 360);
@@ -3253,7 +3289,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         setIsSystemScreenSharing(true);
         setScreenPresenterName(myDisplayName);
         setUploadedFileName(file.name);
-        setSharedScreenFrame(frameData);
+        updateScreenFrameFast(frameData, true);
         setMainMode('screen');
         mainModeRef.current = 'screen';
         pushScreenFrameToBackend(frameData, true);
@@ -3521,6 +3557,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
           isLocalScreenSharing={isLocalScreenSharing}
           screenPresenterName={screenPresenterName}
           sharedScreenFrame={sharedScreenFrame}
+          bindScreenImgRef={bindScreenImgRef}
           uploadedFileName={uploadedFileName}
           activeStudentCameras={activeStudentCameras}
           localVideoRef={localVideoRef}
@@ -3603,6 +3640,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         setMainMode={setMainMode}
         screenPresenterName={screenPresenterName}
         sharedScreenFrame={sharedScreenFrame}
+        bindScreenImgRef={bindScreenImgRef}
         remoteVideoFrame={remoteVideoFrame}
         remoteTrainerCameraOn={remoteTrainerCameraOn}
         remoteTrainerMicOn={remoteTrainerMicOn}
@@ -4180,6 +4218,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
                       )}
 
                       <img
+                        ref={bindScreenImgRef}
                         src={sharedScreenFrame}
                         alt="Live Shared Mobile Screen"
                         className="max-w-full max-h-full object-contain pointer-events-none select-none"
