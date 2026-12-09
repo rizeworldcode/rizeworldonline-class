@@ -129,11 +129,6 @@ function StudentTrainerClassCard({ session, onJoinLive, onSetReminder }) {
               <FiClock className="w-3 h-3 shrink-0 text-blue-500" />
               <span className="truncate">{session.timeSlot}</span>
             </div>
-            {session.scheduleBadge && (
-              <div className="inline-block px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold truncate max-w-full">
-                {session.scheduleBadge}
-              </div>
-            )}
           </div>
         </div>
 
