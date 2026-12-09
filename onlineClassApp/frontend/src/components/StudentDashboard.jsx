@@ -831,6 +831,114 @@ function StudentAvatarVisual({ src, alt = 'Student', iconSize = 22 }) {
   );
 }
 
+const normalizeAppCardAssetUrl = (url, fallback) => {
+  if (!url || typeof url !== 'string') return fallback;
+  const trimmed = url.trim();
+  if (!trimmed || trimmed === 'null' || trimmed === 'undefined') return fallback;
+  if (trimmed.startsWith('/assets/')) return `.${trimmed}`;
+  return trimmed;
+};
+
+function StudentTrainerClassCard({ item, onJoinLive, onSetReminder }) {
+  const ses = item.rawSession || item;
+  const isLive = Boolean(item.isLive || ses.status === 'live');
+  const rawCardSrc =
+    ses.bannerImage ||
+    (ses.trainerAvatar && !/featured_course_girl\.jpg$/i.test(ses.trainerAvatar)
+      ? ses.trainerAvatar
+      : '') ||
+    (ses.avatar && !/featured_course_girl\.jpg$/i.test(ses.avatar)
+      ? ses.avatar
+      : '');
+  const cardImg = normalizeAppCardAssetUrl(rawCardSrc, './assets/mentor_custom.png');
+  const isCutoutPng =
+    Boolean(ses.bannerImage) ||
+    cardImg.toLowerCase().endsWith('.png') ||
+    cardImg.toLowerCase().startsWith('data:image/png');
+  const topRightBadge = isLive
+    ? '● LIVE NOW'
+    : ses.countdownBadge || item.countdownBadge || (item.dayLabel?.toLowerCase().includes('tomorrow') ? 'Tomorrow' : 'Today');
+
+  return (
+    <div className="w-full max-w-[440px] bg-white rounded-[26px] p-3.5 border border-slate-100 shadow-sm flex items-stretch gap-3.5 relative overflow-hidden group hover:shadow-md transition-all min-h-[195px] sm:min-h-[210px]">
+      {/* Left Side: Trainer / Cutout Image + Room Code */}
+      <div
+        className={`w-28 sm:w-32 rounded-2xl overflow-hidden flex items-center justify-center relative shrink-0 ${
+          isCutoutPng ? 'bg-gradient-to-br from-[#003882] to-[#0A5CD6]' : 'bg-slate-100'
+        }`}
+      >
+        <img
+          src={cardImg}
+          alt={item.title}
+          className={`w-full h-full ${
+            isCutoutPng ? 'object-contain object-bottom pt-2' : 'object-cover object-[center_18%]'
+          } group-hover:scale-105 transition-transform duration-300`}
+          onError={(e) => {
+            e.currentTarget.src = './assets/mentor_custom.png';
+          }}
+        />
+        <div className="absolute bottom-2 left-2 px-2 py-0.5 rounded-md bg-black/65 backdrop-blur-xs text-[10px] font-bold text-white">
+          {ses.roomCode || item.roomCode || 'RW-CLASS'}
+        </div>
+      </div>
+
+      {/* Right Side: Trainer Name, Countdown Badge, Title, Time Slot & Action CTA */}
+      <div className="flex-1 min-w-0 flex flex-col justify-between py-0.5">
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-1.5 flex-wrap">
+            <span className="text-[11px] font-black text-slate-800 truncate min-w-0">
+              {item.trainer || ses.trainerName || 'Faculty Mentor'}
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded-full text-[9px] font-black text-white shadow-2xs shrink-0 ${
+                isLive ? 'bg-rose-600 animate-pulse' : 'bg-blue-600/90'
+              }`}
+            >
+              {topRightBadge}
+            </span>
+          </div>
+
+          <div className="space-y-1">
+            <h4 className="text-sm sm:text-base font-black text-slate-900 leading-snug line-clamp-2">
+              {item.title}
+            </h4>
+            <div className="flex items-center gap-1 text-[11px] font-bold text-blue-700 min-w-0">
+              <FiClock size={11} className="shrink-0 text-blue-500" />
+              <span className="truncate">{item.timeSlot}</span>
+            </div>
+            {(item.scheduleBadge || ses.scheduleBadge) && (
+              <div className="inline-block px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold truncate max-w-full">
+                {item.scheduleBadge || ses.scheduleBadge}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {isLive ? (
+          <button
+            type="button"
+            onClick={() => onJoinLive && onJoinLive(ses)}
+            className="mt-3 w-full py-2.5 rounded-full bg-[#2F80ED] hover:bg-[#005FE6] text-white font-black text-xs shadow-md shadow-blue-500/20 active:scale-95 transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <span className="w-2 h-2 rounded-full bg-white animate-ping" />
+            <span>Join Live Class</span>
+            <span>→</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => onSetReminder && onSetReminder(item)}
+            className="mt-3 w-full py-2.5 rounded-full bg-[#2F80ED] hover:bg-[#005FE6] text-white font-black text-xs shadow-md shadow-blue-500/20 active:scale-95 transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <span>Set Reminder</span>
+            <span>→</span>
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default function StudentDashboard({ user, onLogout, onJoinLive, onUpdateUser }) {
   const [liveSession, setLiveSession] = useState(FALLBACK_LIVE_SESSION);
   const [activeNav, setActiveNav] = useState('home'); // 'home' | 'lessons' | 'notes' | 'profile'
@@ -1043,6 +1151,8 @@ export default function StudentDashboard({ user, onLogout, onJoinLive, onUpdateU
         isLive: true,
         repeatsTomorrow: Boolean(liveSession.repeatsTomorrow),
         scheduleBadge: liveSession.scheduleBadge || '',
+        countdownBadge: liveSession.countdownBadge || 'LIVE NOW',
+        roomCode: liveSession.roomCode || 'RW-CLASS',
         rawSession: liveSession,
         tagBg: 'bg-emerald-100 text-emerald-800 border border-emerald-200 font-extrabold',
         iconType: 'ai-prompt',
@@ -1069,6 +1179,8 @@ export default function StudentDashboard({ user, onLogout, onJoinLive, onUpdateU
           isLive: false,
           repeatsTomorrow: Boolean(ses.repeatsTomorrow),
           scheduleBadge: ses.scheduleBadge || '',
+          countdownBadge: ses.countdownBadge || '',
+          roomCode: ses.roomCode || 'RW-CLASS',
           rawSession: ses,
           tagBg: isFinance ? 'bg-amber-100 text-amber-900 border border-amber-300 font-black' : isInvesting ? 'bg-purple-100 text-purple-800 border border-purple-200 font-bold' : 'bg-blue-100 text-blue-900 border border-blue-200 font-black',
           iconType: ses.title?.toLowerCase().includes('seo') ? 'seo' : ses.title?.toLowerCase().includes('chatgpt') ? 'ai-prompt' : ses.title?.toLowerCase().includes('google') ? 'google-ads' : 'meta-ads',
@@ -2025,85 +2137,27 @@ export default function StudentDashboard({ user, onLogout, onJoinLive, onUpdateU
                 </button>
               </div>
 
-              {/* Class Cards List */}
-              <div className="space-y-4">
+              {/* Class Cards Grid (Matches Trainer Card Design) */}
+              <div>
                 {displayedUpcomingClasses.length === 0 ? (
                   <div className="bg-white rounded-[24px] p-6 text-center border border-slate-100 shadow-xs">
                     <p className="text-sm font-bold text-slate-700">No upcoming classes scheduled</p>
                     <p className="text-xs text-slate-400 mt-1">New sessions scheduled by your trainer will appear here.</p>
                   </div>
                 ) : (
-                  displayedUpcomingClasses.map((item) => (
-                    <div
-                      key={item.id}
-                      className="bg-white rounded-[30px] p-5 border border-slate-100 shadow-[0_6px_24px_rgba(0,0,0,0.04)] flex flex-col gap-3.5 hover:shadow-lg transition-all"
-                    >
-                      {/* Top Row: Tag, Date & Time */}
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div className="flex items-center gap-2">
-                          <span className={`text-[10px] font-black px-3 py-1 rounded-full uppercase tracking-wider ${item.tagBg}`}>
-                            {item.dayLabel}
-                          </span>
-                          <span className="text-xs font-bold text-slate-600 flex items-center gap-1 bg-slate-50 border border-slate-200/60 px-3 py-1 rounded-full">
-                            <FiCalendar size={12} className="text-slate-500" />
-                            <span>{item.dateBadge}</span>
-                          </span>
-                        </div>
-                        <div className="text-xs font-semibold text-slate-600 bg-slate-50 border border-slate-200/60 px-3 py-1 rounded-full flex items-center gap-1.5">
-                          <FiClock size={12} className="text-slate-400" />
-                          <span>{item.timeSlot}</span>
-                        </div>
-                      </div>
-
-                      {/* Middle Row: Icon & Full Title without truncation */}
-                      <div className="flex items-start gap-3.5">
-                        <div className={`w-13 h-13 rounded-2xl ${item.iconBg} flex items-center justify-center font-bold shrink-0 shadow-xs mt-0.5`}>
-                          {renderLessonIcon(item.iconType)}
-                        </div>
-
-                        <div className="flex-1 min-w-0">
-                          <h4 className="text-[15px] font-extrabold text-slate-900 leading-snug">
-                            {item.title}
-                          </h4>
-                          <div className="text-xs text-slate-500 font-medium mt-1.5 flex items-center gap-2 flex-wrap">
-                            <span className="text-emerald-700 font-bold bg-emerald-50 border border-emerald-100 px-2 py-0.5 rounded-md text-[11px]">
-                              {item.category}
-                            </span>
-                            <span>•</span>
-                            <span className="text-slate-600 font-medium">{item.trainer}</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Bottom Action Row */}
-                      <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
-                        <span className="text-xs font-semibold text-slate-400">
-                          {item.isLive ? '🔴 Live Session In Progress' : 'Starts at ' + item.timeSlot.split('–')[0].trim()}
-                        </span>
-
-                        {item.isLive ? (
-                          <button
-                            onClick={() => handleJoinLiveClass(liveSession)}
-                            className="px-5 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs flex items-center gap-2 shadow-md shadow-emerald-600/20 active:scale-95 transition-transform"
-                          >
-                            <span className="w-2 h-2 rounded-full bg-white animate-pulse"></span>
-                            <span>Join Live Class</span>
-                          </button>
-                        ) : (
-                          <button
-                            onClick={() => {
-                              setReminderToast(`Reminder set for "${item.title}" on ${item.dateBadge}!`);
-                              setTimeout(() => setReminderToast(''), 3500);
-                            }}
-                            className="px-4 py-2 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs flex items-center gap-1.5 active:scale-95 transition-transform"
-                          >
-                            <FiBell size={13} className="text-amber-500 fill-current" />
-                            <span>Set Reminder</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ))
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                    {displayedUpcomingClasses.map((item) => (
+                      <StudentTrainerClassCard
+                        key={item.id}
+                        item={item}
+                        onJoinLive={() => handleJoinLiveClass(liveSession)}
+                        onSetReminder={(cls) => {
+                          setReminderToast(`Reminder set for "${cls.title}" on ${cls.dateBadge}!`);
+                          setTimeout(() => setReminderToast(''), 3500);
+                        }}
+                      />
+                    ))}
+                  </div>
                 )}
               </div>
             </div>
@@ -2242,60 +2296,25 @@ export default function StudentDashboard({ user, onLogout, onJoinLive, onUpdateU
                 </button>
               </div>
 
-              {/* Hourly Tracks & Pastel Bento Cards (Exact Match to User Reference Screenshot) */}
-              <div className="space-y-4 pt-1">
-                {pastelTimelineSlots.length === 0 ? (
+              {/* Class Schedule Cards (Matches Trainer Card Design) */}
+              <div className="pt-1">
+                {displayedUpcomingClasses.length === 0 ? (
                   <div className="bg-white rounded-[24px] p-6 text-center border border-slate-100 shadow-xs">
                     <p className="text-sm font-bold text-slate-700">No classes scheduled</p>
                     <p className="text-xs text-slate-400 mt-1">There are no classes matching this filter.</p>
                   </div>
                 ) : (
-                  <div className="space-y-4 relative">
-                    {pastelTimelineSlots.map((slot) => (
-                      <div key={slot.hour} className="flex items-start gap-3">
-                        <div className="w-12 text-xs font-bold text-slate-400 pt-3 text-right shrink-0">
-                          {slot.hour}
-                        </div>
-
-                        <div className="flex-1 space-y-2 border-t border-dashed border-slate-200/90 pt-2">
-                          <div className={`grid ${slot.sessions.length > 1 ? 'grid-cols-2' : 'grid-cols-1 max-w-[270px]'} gap-3`}>
-                            {slot.sessions.map((ses) => (
-                              <div
-                                key={ses.id}
-                                onClick={ses.isLive ? () => handleJoinLiveClass(liveSession) : () => {
-                                  setReminderToast(`Reminder set for "${ses.title}" on ${ses.dateBadge}!`);
-                                  setTimeout(() => setReminderToast(''), 3500);
-                                }}
-                                className={`rounded-[24px] p-4 ${ses.bg} border ${ses.border} shadow-sm flex flex-col justify-between hover:shadow-md transition-all cursor-pointer min-h-[96px] active:scale-[0.98]`}
-                              >
-                                <div className="flex items-center justify-between">
-                                  <div className="flex items-center gap-1.5 flex-wrap">
-                                    <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full ${ses.badgeBg} ${ses.textColor}`}>
-                                      {ses.category}
-                                    </span>
-                                    {ses.isLive && (
-                                      <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-emerald-600 text-white flex items-center gap-1 shadow-xs">
-                                        <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse"></span>
-                                        LIVE
-                                      </span>
-                                    )}
-                                  </div>
-                                  <FiArrowUpRight size={15} className={ses.textColor} />
-                                </div>
-                                <div className="mt-2.5">
-                                  <div className="text-base font-bold text-slate-900 leading-tight">{ses.title}</div>
-                                  <div className="text-[12px] text-slate-500 font-semibold mt-0.5 flex items-center justify-between">
-                                    <span>{ses.slot}</span>
-                                    {ses.trainer && (
-                                      <span className="text-[10px] text-slate-400 font-medium">{ses.trainer}</span>
-                                    )}
-                                  </div>
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                    {displayedUpcomingClasses.map((item) => (
+                      <StudentTrainerClassCard
+                        key={item.id}
+                        item={item}
+                        onJoinLive={() => handleJoinLiveClass(liveSession)}
+                        onSetReminder={(cls) => {
+                          setReminderToast(`Reminder set for "${cls.title}" on ${cls.dateBadge}!`);
+                          setTimeout(() => setReminderToast(''), 3500);
+                        }}
+                      />
                     ))}
                   </div>
                 )}

@@ -58,6 +58,113 @@ const formatBackendSession = (session, idx = 0) => {
   };
 };
 
+const normalizeCardAssetUrl = (url, fallback) => {
+  if (!url || typeof url !== 'string') return fallback;
+  const trimmed = url.trim();
+  if (!trimmed || trimmed === 'null' || trimmed === 'undefined') return fallback;
+  if (trimmed.startsWith('/assets/')) return `.${trimmed}`;
+  return trimmed;
+};
+
+function StudentTrainerClassCard({ session, onJoinLive, onSetReminder }) {
+  const isLive = session.status === 'live';
+  const rawCardSrc =
+    session.bannerImage ||
+    (session.trainerAvatar && !/featured_course_girl\.jpg$/i.test(session.trainerAvatar)
+      ? session.trainerAvatar
+      : '') ||
+    (session.avatar && !/featured_course_girl\.jpg$/i.test(session.avatar)
+      ? session.avatar
+      : '');
+  const cardImg = normalizeCardAssetUrl(rawCardSrc, './assets/mentor_custom.png');
+  const isCutoutPng =
+    Boolean(session.bannerImage) ||
+    cardImg.toLowerCase().endsWith('.png') ||
+    cardImg.toLowerCase().startsWith('data:image/png');
+  const topRightBadge = isLive
+    ? '● LIVE NOW'
+    : session.countdownBadge || (session.dayCategory === 'tomorrow' ? 'Tomorrow' : 'Today');
+
+  return (
+    <div className="w-full max-w-[440px] bg-white rounded-[26px] p-3.5 border border-slate-100 shadow-sm flex items-stretch gap-3.5 relative overflow-hidden group hover:shadow-md transition-all min-h-[195px] sm:min-h-[210px]">
+      {/* Left Side: Trainer / Custom Cutout Image + Room Code */}
+      <div
+        className={`w-28 sm:w-32 rounded-2xl overflow-hidden flex items-center justify-center relative shrink-0 ${
+          isCutoutPng ? 'bg-gradient-to-br from-[#003882] to-[#0A5CD6]' : 'bg-slate-100'
+        }`}
+      >
+        <img
+          src={cardImg}
+          alt={session.title}
+          className={`w-full h-full ${
+            isCutoutPng ? 'object-contain object-bottom pt-2' : 'object-cover object-[center_18%]'
+          } group-hover:scale-105 transition-transform duration-300`}
+          onError={(e) => {
+            e.currentTarget.src = './assets/mentor_custom.png';
+          }}
+        />
+        <div className="absolute bottom-2 left-2 px-2 py-0.5 rounded-md bg-black/65 backdrop-blur-xs text-[10px] font-bold text-white">
+          {session.roomCode || 'RW-CLASS'}
+        </div>
+      </div>
+
+      {/* Right Side: Trainer Name, Countdown Badge, Class Title, Time Slot & Action CTA */}
+      <div className="flex-1 min-w-0 flex flex-col justify-between py-0.5">
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-1.5 flex-wrap">
+            <span className="text-[11px] font-black text-slate-800 truncate min-w-0">
+              {session.trainerName || 'Faculty Mentor'}
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded-full text-[9px] font-black text-white shadow-2xs shrink-0 ${
+                isLive ? 'bg-rose-600 animate-pulse' : 'bg-blue-600/90'
+              }`}
+            >
+              {topRightBadge}
+            </span>
+          </div>
+
+          <div className="space-y-1">
+            <h4 className="text-sm sm:text-base font-black text-slate-900 leading-snug line-clamp-2">
+              {session.title}
+            </h4>
+            <div className="flex items-center gap-1 text-[11px] font-bold text-blue-700 min-w-0">
+              <FiClock className="w-3 h-3 shrink-0 text-blue-500" />
+              <span className="truncate">{session.timeSlot}</span>
+            </div>
+            {session.scheduleBadge && (
+              <div className="inline-block px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold truncate max-w-full">
+                {session.scheduleBadge}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {isLive ? (
+          <button
+            type="button"
+            onClick={() => onJoinLive && onJoinLive(session)}
+            className="mt-3 w-full py-2.5 rounded-full bg-[#2F80ED] hover:bg-[#005FE6] text-white font-black text-xs shadow-md shadow-blue-500/20 active:scale-95 transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <span className="w-2 h-2 rounded-full bg-white animate-ping" />
+            <span>Join Live Class</span>
+            <span>→</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => onSetReminder && onSetReminder(session)}
+            className="mt-3 w-full py-2.5 rounded-full bg-[#2F80ED] hover:bg-[#005FE6] text-white font-black text-xs shadow-md shadow-blue-500/20 active:scale-95 transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <span>Set Reminder</span>
+            <span>→</span>
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 // No dummy sessions — populated solely from Trainer-scheduled backend sessions
 const SCHEDULE_SESSIONS = [];
 
@@ -446,7 +553,11 @@ export default function StudentDashboard({
       {downloadToast && (
         <div className="fixed top-20 right-6 z-50 bg-slate-900 text-white px-5 py-3 rounded-2xl shadow-2xl flex items-center gap-3 text-xs font-bold animate-bounce border border-slate-700">
           <FiCheck className="w-4 h-4 text-emerald-400" />
-          <span>{downloadToast}</span>
+          <span>
+            {typeof downloadToast === 'string'
+              ? downloadToast
+              : `${downloadToast.title || ''}${downloadToast.msg ? ` — ${downloadToast.msg}` : ''}`}
+          </span>
         </div>
       )}
 
@@ -732,8 +843,8 @@ export default function StudentDashboard({
                 </button>
               </div>
 
-              {/* Schedule Timeline Student Cards */}
-              <div className="space-y-3 pt-1">
+              {/* Class Schedule Cards (Matches Trainer Card Design) */}
+              <div className="pt-1">
                 {filteredSchedule.length === 0 ? (
                   <div className="bg-white rounded-2xl p-6 text-center border border-slate-100 shadow-xs">
                     <p className="text-sm font-bold text-slate-700">No classes scheduled</p>
@@ -742,51 +853,21 @@ export default function StudentDashboard({
                     </p>
                   </div>
                 ) : (
-                filteredSchedule.map((session) => {
-                  const rawStart = (session.shortTime || '12:00').split('–')[0].trim();
-                  const displayTime = rawStart.includes(':') && rawStart.indexOf(':') === 1 ? `0${rawStart}` : rawStart;
-                  const isLive = session.status === 'live';
-
-                  return (
-                    <div key={session.sessionId} className="flex items-start gap-2.5 sm:gap-3">
-                      <div className="w-10 sm:w-11 pt-2 text-[11px] font-bold text-slate-400 tabular-nums text-left flex-shrink-0">
-                        {displayTime}
-                      </div>
-                      <div className="flex-1 min-w-0 border-t border-slate-200/75 pt-2.5">
-                        <div
-                          onClick={() =>
-                            isLive
-                              ? handleRequestJoinLive(session)
-                              : onTabChange && onTabChange('schedule')
-                          }
-                          className={`w-full sm:w-[295px] ${session.bgColor} border ${session.borderColor} rounded-2xl p-4 cursor-pointer hover:shadow-md transition-all group`}
-                        >
-                          <div className="flex items-center justify-between gap-2 mb-2">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className={`px-2.5 py-0.5 ${session.tagBg} text-[10px] font-bold rounded-full`}>
-                                {session.tag}
-                              </span>
-                              {isLive && (
-                                <span className="px-2 py-0.5 bg-[#00A859] text-white text-[10px] font-extrabold rounded-full inline-flex items-center gap-1">
-                                  <span className="w-1.5 h-1.5 rounded-full bg-white" />
-                                  <span>LIVE</span>
-                                </span>
-                              )}
-                            </div>
-                            <FiArrowUpRight className="w-3.5 h-3.5 text-slate-500 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform shrink-0" />
-                          </div>
-                          <h4 className="text-[13px] font-black text-slate-900 leading-snug">
-                            {session.title}
-                          </h4>
-                          <div className="text-[11px] text-slate-500 font-medium mt-2.5 flex items-center justify-between gap-2">
-                            <span>{session.shortTime}</span>
-                            <span className="text-slate-500 truncate">{session.trainerName}</span>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                    {filteredSchedule.map((session) => (
+                      <StudentTrainerClassCard
+                        key={session.sessionId}
+                        session={session}
+                        onJoinLive={handleRequestJoinLive}
+                        onSetReminder={(ses) =>
+                          showToastMessage(
+                            'Reminder set!',
+                            `You will be notified for "${ses.title}" (${ses.timeSlot}).`
+                          )
+                        }
+                      />
+                    ))}
+                  </div>
                 )}
               </div>
             </div>
@@ -1123,8 +1204,8 @@ export default function StudentDashboard({
                 </button>
               </div>
 
-              {/* Lecture Cards List */}
-              <div className="space-y-4">
+              {/* Lecture Cards Grid (Matches Trainer Card Design) */}
+              <div>
                 {filteredSchedule.length === 0 ? (
                   <div className="bg-white border border-slate-100 rounded-3xl p-8 text-center shadow-xs">
                     <p className="text-sm font-bold text-slate-700">No upcoming classes scheduled</p>
@@ -1133,90 +1214,21 @@ export default function StudentDashboard({
                     </p>
                   </div>
                 ) : (
-                filteredSchedule.map((session) => (
-                  <div
-                    key={session.sessionId}
-                    className="bg-white border border-slate-100 rounded-3xl p-4 sm:p-6 shadow-sm space-y-4 hover:border-slate-200 transition-all"
-                  >
-                    {/* Top Row Badges */}
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        className={`px-3 py-1 text-[11px] font-black rounded-full uppercase tracking-wider ${
-                          session.status === 'live'
-                            ? 'bg-[#D2F4E2] text-emerald-800'
-                            : 'bg-slate-100 text-slate-700'
-                        }`}
-                      >
-                        {session.badge}
-                      </span>
-                      <span className="px-3 py-1 bg-slate-50 text-slate-600 text-[11px] font-bold rounded-full flex items-center gap-1">
-                        <FiCalendar className="w-3.5 h-3.5 text-slate-400" />
-                        <span>{session.dateBadge}</span>
-                      </span>
-                    </div>
-
-                    {/* Time Slot Pill */}
-                    <div className="inline-flex items-center gap-2 px-3 py-1.5 bg-slate-50 border border-slate-200/60 rounded-xl text-xs font-semibold text-slate-700">
-                      <FiClock className="w-3.5 h-3.5 text-slate-500" />
-                      <span>{session.timeSlot}</span>
-                    </div>
-
-                    {/* Class Details */}
-                    <div className="flex items-start gap-3.5">
-                      <div className="w-10 h-10 rounded-2xl bg-purple-50 text-purple-600 flex items-center justify-center flex-shrink-0">
-                        <FiCode className="w-5 h-5" />
-                      </div>
-                      <div className="space-y-1">
-                        <h3 className="text-base font-black text-slate-900 leading-snug">
-                          {session.title}
-                        </h3>
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 font-bold rounded-full">
-                            {session.domain}
-                          </span>
-                          <span className="text-slate-400">•</span>
-                          <span className="text-slate-600 font-medium">
-                            {session.trainerName}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Action Row */}
-                    <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
-                      {session.status === 'live' ? (
-                        <>
-                          <div className="flex items-center gap-2 text-xs font-bold text-slate-600">
-                            <span className="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse" />
-                            <span>Live Session In Progress</span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => handleRequestJoinLive(session)}
-                            className="px-6 py-2.5 bg-[#0B7A4B] hover:bg-[#08613B] text-white rounded-full font-bold text-xs flex items-center gap-2 shadow-sm transition-all"
-                          >
-                            <span className="w-2 h-2 rounded-full bg-white animate-ping" />
-                            <span>Join Live Class</span>
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          <div className="text-xs font-semibold text-slate-500 flex items-center gap-1.5">
-                            <FiClock className="w-3.5 h-3.5 text-slate-400" />
-                            <span>Upcoming Session • Starts {session.shortTime}</span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => handleRequestJoinLive(session)}
-                            className="px-5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-full font-bold text-xs transition-all"
-                          >
-                            Classroom Link
-                          </button>
-                        </>
-                      )}
-                    </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                    {filteredSchedule.map((session) => (
+                      <StudentTrainerClassCard
+                        key={session.sessionId}
+                        session={session}
+                        onJoinLive={handleRequestJoinLive}
+                        onSetReminder={(ses) =>
+                          showToastMessage(
+                            'Reminder set!',
+                            `You will be notified for "${ses.title}" (${ses.timeSlot}).`
+                          )
+                        }
+                      />
+                    ))}
                   </div>
-                ))
                 )}
               </div>
             </div>
