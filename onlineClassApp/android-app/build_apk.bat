@@ -29,11 +29,13 @@ echo [2/6] Syncing latest Web frontend assets...
 xcopy /E /I /Y "%MAIN_DIR%\assets\www\*" "%BUILD_DIR%\assets\www\" >nul
 
 echo [3/6] Packaging resources with aapt2...
+"%BUILD_TOOLS%\aapt2.exe" compile --dir "%MAIN_DIR%\res" -o "%BUILD_DIR%\res.zip"
 "%BUILD_TOOLS%\aapt2.exe" link ^
   -o "%BUILD_DIR%\unaligned.apk" ^
   --manifest "%MAIN_DIR%\AndroidManifest.xml" ^
   -I "%PLATFORM%" ^
-  --java "%BUILD_DIR%\gen"
+  --java "%BUILD_DIR%\gen" ^
+  "%BUILD_DIR%\res.zip"
 if %ERRORLEVEL% neq 0 (
   echo [ERROR] aapt2 packaging failed!
   pause

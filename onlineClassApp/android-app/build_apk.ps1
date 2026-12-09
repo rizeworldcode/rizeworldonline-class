@@ -31,11 +31,15 @@ if (Test-Path $frontendDist) {
 Copy-Item "$mainDir\assets\www\*" "$buildDir\assets\www\" -Recurse -Force
 
 Write-Host "[3/6] Packaging resources with aapt2..." -ForegroundColor Yellow
+& "$buildTools\aapt2.exe" compile --dir "$mainDir\res" -o "$buildDir\res.zip"
+if ($LASTEXITCODE -ne 0) { throw "aapt2 compile failed" }
 & "$buildTools\aapt2.exe" link `
   -o "$buildDir\unaligned.apk" `
   --manifest "$mainDir\AndroidManifest.xml" `
   -I "$platform" `
-  --java "$buildDir\gen"
+  --java "$buildDir\gen" `
+  "$buildDir\res.zip"
+if ($LASTEXITCODE -ne 0) { throw "aapt2 link failed" }
 
 Write-Host "[3.5/6] Packaging assets with POSIX forward slashes..." -ForegroundColor Yellow
 python -c "import zipfile, os; z = zipfile.ZipFile(r'$buildDir\unaligned.apk', 'a', compression=zipfile.ZIP_DEFLATED); [z.write(os.path.join(r, f), 'assets/' + os.path.relpath(os.path.join(r, f), r'$mainDir\assets').replace('\\', '/')) for r, d, files in os.walk(r'$mainDir\assets') for f in files]; z.close()"
