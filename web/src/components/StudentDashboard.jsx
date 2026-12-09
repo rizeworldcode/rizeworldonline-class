@@ -103,9 +103,6 @@ function StudentTrainerClassCard({ session, onJoinLive, onSetReminder }) {
             e.currentTarget.src = './assets/mentor_custom.png';
           }}
         />
-        <div className="absolute bottom-2 left-2 px-2 py-0.5 rounded-md bg-black/65 backdrop-blur-xs text-[10px] font-bold text-white">
-          {session.roomCode || 'RW-CLASS'}
-        </div>
       </div>
 
       {/* Right Side: Trainer Name, Countdown Badge, Class Title, Time Slot & Action CTA */}
