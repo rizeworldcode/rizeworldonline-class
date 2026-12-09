@@ -1635,14 +1635,24 @@ app.post('/api/sessions/:sessionId/mode', (req, res) => {
   return res.json({ success: true, mode });
 });
 
+function getLatestScreenFrameDataUrl(room) {
+  if (!room || !room.isScreenSharing) return null;
+  if (room.latestScreenFrame) return room.latestScreenFrame;
+  if (room.latestScreenJpegBuf) {
+    room.latestScreenFrame = `data:image/jpeg;base64,${room.latestScreenJpegBuf.toString('base64')}`;
+    return room.latestScreenFrame;
+  }
+  return null;
+}
+
 function findActiveScreenRoom(sessionId) {
   const direct = getOrCreateLiveRoom(sessionId);
-  if (direct.isScreenSharing && direct.latestScreenFrame) {
+  if (direct.isScreenSharing && (direct.latestScreenFrame || direct.latestScreenJpegBuf)) {
     return direct;
   }
   for (const key of Object.keys(liveRooms)) {
     const r = liveRooms[key];
-    if (r && r.isScreenSharing && r.latestScreenFrame) {
+    if (r && r.isScreenSharing && (r.latestScreenFrame || r.latestScreenJpegBuf)) {
       return r;
     }
   }
@@ -1654,7 +1664,8 @@ app.get('/api/sessions/:sessionId/live-state', (req, res) => {
   const { sessionId } = req.params;
   const room = getOrCreateLiveRoom(sessionId);
   const screenRoom = findActiveScreenRoom(sessionId);
-  const sharing = !!(screenRoom.isScreenSharing && screenRoom.latestScreenFrame);
+  const latestDataUrl = getLatestScreenFrameDataUrl(screenRoom);
+  const sharing = !!(screenRoom.isScreenSharing && latestDataUrl);
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   return res.json({
     success: true,
@@ -1663,7 +1674,7 @@ app.get('/api/sessions/:sessionId/live-state', (req, res) => {
     trainerMicOn: !!room.trainerMicOn,
     latestTrainerVideoFrame: room.latestTrainerVideoFrame || null,
     isScreenSharing: sharing,
-    latestScreenFrame: sharing ? screenRoom.latestScreenFrame : null,
+    latestScreenFrame: sharing ? latestDataUrl : null,
     screenPresenterId: sharing ? (screenRoom.screenPresenterId || '') : '',
     screenPresenterName: sharing ? (screenRoom.screenPresenterName || '') : '',
     screenPresenterRole: sharing ? (screenRoom.screenPresenterRole || '') : '',
@@ -2097,7 +2108,7 @@ app.get('/api/sessions/:sessionId/hand-raises', (req, res) => {
   return res.json({ success: true, raisedHands: getRaisedHandsForSession(sessionId) });
 });
 
-function publishScreenFrameToRoom(sessionId, { frame, seq, presenterId, presenterName, presenterRole }) {
+function publishScreenFrameToRoom(sessionId, { frame, jpegBuf, seq, presenterId, presenterName, presenterRole }) {
   const room = getOrCreateLiveRoom(sessionId);
   const frameSeq = Number(seq) || 0;
   if (
@@ -2111,15 +2122,17 @@ function publishScreenFrameToRoom(sessionId, { frame, seq, presenterId, presente
   }
   const prevMode = room.mode;
   room.isScreenSharing = true;
-  room.latestScreenFrame = frame;
+  room.latestScreenJpegBuf = jpegBuf || null;
+  room.latestScreenFrame = frame || null;
   room.screenFrameSeq = frameSeq > 0 ? frameSeq : (room.screenFrameSeq || 0) + 1;
   room.mode = 'screen';
   if (presenterId !== undefined) room.screenPresenterId = presenterId || '';
   if (presenterName !== undefined) room.screenPresenterName = presenterName || '';
   if (presenterRole !== undefined) room.screenPresenterRole = presenterRole || 'trainer';
 
+  const wireFrame = jpegBuf || frame;
   const payload = {
-    frame,
+    frame: wireFrame,
     active: true,
     seq: room.screenFrameSeq,
     roomId: sessionId,
@@ -2145,6 +2158,7 @@ function stopScreenShareInRoom(sessionId) {
     if (key === sessionId || liveRooms[key]?.isScreenSharing) {
       liveRooms[key].isScreenSharing = false;
       liveRooms[key].latestScreenFrame = null;
+      liveRooms[key].latestScreenJpegBuf = null;
       liveRooms[key].screenFrameSeq = 0;
       liveRooms[key].screenPresenterId = '';
       liveRooms[key].screenPresenterName = '';
@@ -2197,7 +2211,8 @@ app.post('/api/sessions/:sessionId/screen-frame', (req, res) => {
 app.get('/api/sessions/:sessionId/screen-frame', (req, res) => {
   const { sessionId } = req.params;
   const screenRoom = findActiveScreenRoom(sessionId);
-  const sharing = !!(screenRoom.isScreenSharing && screenRoom.latestScreenFrame);
+  const latestDataUrl = getLatestScreenFrameDataUrl(screenRoom);
+  const sharing = !!(screenRoom.isScreenSharing && latestDataUrl);
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
@@ -2205,7 +2220,7 @@ app.get('/api/sessions/:sessionId/screen-frame', (req, res) => {
     success: true,
     active: sharing,
     seq: sharing ? (screenRoom.screenFrameSeq || 0) : 0,
-    frame: sharing ? screenRoom.latestScreenFrame : null,
+    frame: sharing ? latestDataUrl : null,
     presenterId: sharing ? (screenRoom.screenPresenterId || '') : '',
     presenterName: sharing ? (screenRoom.screenPresenterName || '') : '',
     presenterRole: sharing ? (screenRoom.screenPresenterRole || '') : '',
@@ -2471,7 +2486,7 @@ io.on('connection', (socket) => {
       trainerMicOn: !!room.trainerMicOn,
       latestTrainerVideoFrame: room.latestTrainerVideoFrame || null,
       isScreenSharing: !!room.isScreenSharing,
-      latestScreenFrame: room.latestScreenFrame || null,
+      latestScreenFrame: getLatestScreenFrameDataUrl(room),
       screenPresenterId: room.screenPresenterId || '',
       screenPresenterName: room.screenPresenterName || '',
       screenPresenterRole: room.screenPresenterRole || '',
@@ -3152,9 +3167,9 @@ function attachNativeStreamUpgrade(targetServer) {
       const msgType = msgBuf[0];
       if (msgType === 0x01 && msgBuf.length > 5) {
         const seq = msgBuf.readUInt32BE(1);
-        const frameDataUrl = `data:image/jpeg;base64,${msgBuf.subarray(5).toString('base64')}`;
+        const jpegBuf = Buffer.from(msgBuf.subarray(5));
         publishScreenFrameToRoom(roomId, {
-          frame: frameDataUrl,
+          jpegBuf,
           seq,
           presenterId: presenterId || undefined,
           presenterName: presenterName || undefined,

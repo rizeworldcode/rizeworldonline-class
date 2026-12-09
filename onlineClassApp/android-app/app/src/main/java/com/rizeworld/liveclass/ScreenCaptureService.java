@@ -17,6 +17,7 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.display.DisplayManager;
@@ -113,6 +114,10 @@ public class ScreenCaptureService extends Service {
     private byte[] pendingFrameJpeg = null;
     private boolean isFrameUploadLoopRunning = false;
     private long frameSeqCounter = 0L;
+    private Bitmap reusableRowBitmap = null;
+    private Bitmap reusableCroppedBitmap = null;
+    private Canvas reusableCropCanvas = null;
+    private final ByteArrayOutputStream frameBaos = new ByteArrayOutputStream(32768);
 
     // Dual Persistent Binary WebSockets (/native-stream) so large JPEG frames NEVER block 24kHz audio
     private final SecureRandom wsRandom = new SecureRandom();
@@ -910,7 +915,7 @@ public class ScreenCaptureService extends Service {
             DisplayMetrics metrics = new DisplayMetrics();
             wm.getDefaultDisplay().getRealMetrics(metrics);
 
-            final int targetWidth = metrics.widthPixels > metrics.heightPixels ? 640 : 384;
+            final int targetWidth = metrics.widthPixels > metrics.heightPixels ? 640 : 360;
             final int targetHeight = Math.max(
                     320,
                     (int) (((float) metrics.heightPixels / (float) metrics.widthPixels) * targetWidth));
@@ -950,8 +955,13 @@ public class ScreenCaptureService extends Service {
                         }
 
                         long now = System.currentTimeMillis();
-                        if (now - lastFrameTime < 85) {
+                        if (now - lastFrameTime < 80) {
                             return;
+                        }
+                        synchronized (frameLock) {
+                            if (isFrameUploadLoopRunning && pendingFrameJpeg != null && (now - lastFrameTime < 160)) {
+                                return;
+                            }
                         }
                         lastFrameTime = now;
 
@@ -960,23 +970,46 @@ public class ScreenCaptureService extends Service {
                         int pixelStride = planes[0].getPixelStride();
                         int rowStride = planes[0].getRowStride();
                         int rowPadding = rowStride - pixelStride * targetWidth;
+                        int rowBitmapWidth = targetWidth + rowPadding / pixelStride;
 
-                        Bitmap bitmap = Bitmap.createBitmap(
-                                targetWidth + rowPadding / pixelStride,
-                                targetHeight,
-                                Bitmap.Config.ARGB_8888);
-                        bitmap.copyPixelsFromBuffer(buffer);
+                        if (reusableRowBitmap == null
+                                || reusableRowBitmap.getWidth() != rowBitmapWidth
+                                || reusableRowBitmap.getHeight() != targetHeight) {
+                            if (reusableRowBitmap != null && !reusableRowBitmap.isRecycled()) {
+                                reusableRowBitmap.recycle();
+                            }
+                            reusableRowBitmap = Bitmap.createBitmap(
+                                    rowBitmapWidth,
+                                    targetHeight,
+                                    Bitmap.Config.ARGB_8888);
+                        }
+                        reusableRowBitmap.copyPixelsFromBuffer(buffer);
 
-                        Bitmap cropped = Bitmap.createBitmap(bitmap, 0, 0, targetWidth, targetHeight);
-                        if (cropped != bitmap) {
-                            bitmap.recycle();
+                        final Bitmap bitmapToCompress;
+                        if (rowPadding == 0) {
+                            bitmapToCompress = reusableRowBitmap;
+                        } else {
+                            if (reusableCroppedBitmap == null
+                                    || reusableCroppedBitmap.getWidth() != targetWidth
+                                    || reusableCroppedBitmap.getHeight() != targetHeight) {
+                                if (reusableCroppedBitmap != null && !reusableCroppedBitmap.isRecycled()) {
+                                    reusableCroppedBitmap.recycle();
+                                }
+                                reusableCroppedBitmap = Bitmap.createBitmap(
+                                        targetWidth,
+                                        targetHeight,
+                                        Bitmap.Config.ARGB_8888);
+                                reusableCropCanvas = new Canvas(reusableCroppedBitmap);
+                            }
+                            Rect srcRect = new Rect(0, 0, targetWidth, targetHeight);
+                            reusableCropCanvas.drawBitmap(reusableRowBitmap, srcRect, srcRect, null);
+                            bitmapToCompress = reusableCroppedBitmap;
                         }
 
-                        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                        cropped.compress(Bitmap.CompressFormat.JPEG, 38, baos);
-                        cropped.recycle();
+                        frameBaos.reset();
+                        bitmapToCompress.compress(Bitmap.CompressFormat.JPEG, 35, frameBaos);
 
-                        final byte[] jpegBytes = baos.toByteArray();
+                        final byte[] jpegBytes = frameBaos.toByteArray();
                         if (now - lastJsPreviewTime >= 500 || latestBase64Frame == null) {
                             lastJsPreviewTime = now;
                             final String base64Jpeg = "data:image/jpeg;base64," +
@@ -1467,6 +1500,15 @@ public class ScreenCaptureService extends Service {
             }
             captureThread = null;
         }
+        if (reusableCroppedBitmap != null && !reusableCroppedBitmap.isRecycled()) {
+            reusableCroppedBitmap.recycle();
+        }
+        reusableCroppedBitmap = null;
+        reusableCropCanvas = null;
+        if (reusableRowBitmap != null && !reusableRowBitmap.isRecycled()) {
+            reusableRowBitmap.recycle();
+        }
+        reusableRowBitmap = null;
     }
 
     private void stopCaptureAndService() {

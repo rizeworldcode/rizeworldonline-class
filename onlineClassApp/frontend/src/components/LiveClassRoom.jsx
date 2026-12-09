@@ -462,6 +462,8 @@ export default function LiveClassRoom({ user, session, onLeave }) {
   const [isSystemScreenSharing, setIsSystemScreenSharing] = useState(false);
   const [sharedScreenFrame, setSharedScreenFrame] = useState(null); // base64 image from MediaProjection or File
   const latestScreenFrameRef = useRef(null);
+  const lastScreenBlobUrlRef = useRef(null);
+  const prevScreenBlobUrlRef = useRef(null);
   const screenImgNodesRef = useRef(new Set());
   const bindScreenImgRef = useCallback((el) => {
     if (el) {
@@ -477,21 +479,45 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       screenImgNodesRef.current.forEach((el) => {
         if (el && el.isConnected) el.removeAttribute('src');
       });
+      if (lastScreenBlobUrlRef.current) {
+        try { URL.revokeObjectURL(lastScreenBlobUrlRef.current); } catch (e) {}
+        lastScreenBlobUrlRef.current = null;
+      }
+      if (prevScreenBlobUrlRef.current) {
+        try { URL.revokeObjectURL(prevScreenBlobUrlRef.current); } catch (e) {}
+        prevScreenBlobUrlRef.current = null;
+      }
       setSharedScreenFrame(null);
       return;
     }
-    latestScreenFrameRef.current = frame;
+    let displaySrc = frame;
+    if (typeof frame !== 'string') {
+      try {
+        const blobInput = frame?.data && Array.isArray(frame.data) ? new Uint8Array(frame.data) : frame;
+        const blobUrl = URL.createObjectURL(new Blob([blobInput], { type: 'image/jpeg' }));
+        const staleUrl = prevScreenBlobUrlRef.current;
+        prevScreenBlobUrlRef.current = lastScreenBlobUrlRef.current;
+        lastScreenBlobUrlRef.current = blobUrl;
+        if (staleUrl) {
+          try { URL.revokeObjectURL(staleUrl); } catch (e) {}
+        }
+        displaySrc = blobUrl;
+      } catch (e) {
+        return;
+      }
+    }
+    latestScreenFrameRef.current = displaySrc;
     screenImgNodesRef.current.forEach((el) => {
       if (!el || !el.isConnected) {
         screenImgNodesRef.current.delete(el);
       } else {
-        el.src = frame;
+        el.src = displaySrc;
       }
     });
     if (forceState) {
-      setSharedScreenFrame(frame);
+      setSharedScreenFrame(displaySrc);
     } else {
-      setSharedScreenFrame((prev) => (prev ? prev : frame));
+      setSharedScreenFrame((prev) => (prev ? prev : displaySrc));
     }
   }, []);
   const [uploadedFileName, setUploadedFileName] = useState(''); // name of file shared from storage
@@ -684,13 +710,16 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       const now = ctx.currentTime;
       const isMediaStream =
         sKey === 'RW-MEDIA-AUDIO' || sKey === 'RW-WEB-MEDIA-AUDIO' || sKey === 'RW-SYSTEM-AUDIO';
-      const preBufferSec = isMediaStream ? 0.22 : 0.08;
       const maxAheadSec = isMediaStream ? 0.95 : 0.5;
 
       let scheduledAt = nextAudioTimeBySenderRef.current.get(sKey) || 0;
-      const isGapRestart = scheduledAt < now;
+      const slipSec = now - scheduledAt;
+      const isGapRestart = scheduledAt <= 0 || slipSec > 0;
       if (isGapRestart) {
-        scheduledAt = now + preBufferSec;
+        // Only apply full pre-buffer after true silence (>1.2s); recover mid-stream network jitter in 20ms so words never chop
+        const isLongSilence = scheduledAt <= 0 || slipSec > 1.2;
+        const leadSec = isMediaStream ? (isLongSilence ? 0.16 : 0.02) : (isLongSilence ? 0.07 : 0.02);
+        scheduledAt = now + leadSec;
       } else if (scheduledAt - now > maxAheadSec) {
         return;
       }
