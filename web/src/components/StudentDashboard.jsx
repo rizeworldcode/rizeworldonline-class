@@ -1071,78 +1071,98 @@ export default function StudentDashboard({
               </h1>
             </div>
 
-            {/* Hero Mint Card: Live Class in Session */}
+            {/* Hero Blue Banner Card (Matches Trainer Studio Hero Design) */}
             {(() => {
               const nextScheduled = !liveSession && upcomingSessionsData.length > 0 ? upcomingSessionsData[0] : null;
+              const heroSession = liveSession || nextScheduled;
+              const rawHeroImg =
+                heroSession?.bannerImage ||
+                (heroSession?.trainerAvatar && !/featured_course_girl\.jpg$/i.test(heroSession.trainerAvatar)
+                  ? heroSession.trainerAvatar
+                  : '') ||
+                (heroSession?.avatar && !/featured_course_girl\.jpg$/i.test(heroSession.avatar)
+                  ? heroSession.avatar
+                  : '');
+              const heroImg = normalizeCardAssetUrl(rawHeroImg, './assets/mentor_custom.png');
+              const heroTrainerName = heroSession?.trainerName || 'Faculty Mentor';
+
               return (
-                <div className="relative overflow-hidden rounded-[32px] bg-gradient-to-br from-[#E2F7EB] via-[#D8F3E5] to-[#C9EFE0] border border-emerald-200/60 p-6 sm:p-8 shadow-sm">
-                  <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6 relative z-10">
-                    <div className="space-y-3 max-w-lg">
-                      <div className={`flex items-center gap-2 text-xs font-extrabold ${liveSession ? 'text-emerald-900' : nextScheduled ? 'text-[#005FE6]' : 'text-slate-600'}`}>
-                        <span className={`w-2.5 h-2.5 rounded-full ${liveSession ? 'bg-emerald-600 animate-ping' : nextScheduled ? 'bg-[#005FE6]' : 'bg-slate-400'}`} />
+                <div className="relative rounded-[28px] bg-gradient-to-r from-[#003882] via-[#004DAF] to-[#0A5CD6] text-white shadow-xl shadow-blue-900/30 overflow-hidden min-h-[195px] sm:min-h-[245px] md:min-h-[270px] flex items-stretch justify-between gap-2 sm:gap-4">
+                  <div className="relative z-10 flex-1 min-w-0 p-4 sm:p-7 md:p-8 flex flex-col justify-center space-y-2.5 sm:space-y-3">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/20 text-[10px] font-black uppercase tracking-wider text-white backdrop-blur-xs">
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            liveSession
+                              ? 'bg-rose-400 animate-pulse'
+                              : nextScheduled
+                              ? 'bg-emerald-400'
+                              : 'bg-slate-300'
+                          }`}
+                        />
                         <span>
                           {liveSession
-                            ? 'Live Class in Session'
+                            ? 'Live Now'
                             : nextScheduled
-                            ? nextScheduled.scheduleBadge || 'Scheduled Class'
-                            : 'No Live Class Running'}
+                            ? nextScheduled.countdownBadge || (nextScheduled.dayCategory === 'tomorrow' ? 'Tomorrow' : 'Today')
+                            : 'No Live Class'}
                         </span>
                       </div>
+                    </div>
 
-                      <h2 className="text-2xl sm:text-3xl font-black text-slate-900 leading-tight">
+                    <div>
+                      <h2 className="text-sm sm:text-xl md:text-2xl font-black text-white leading-tight tracking-tight">
                         {liveSession?.title || nextScheduled?.title || 'No Active Live Class'}
                       </h2>
-
-                      <p className="text-xs text-slate-600 font-medium">
+                      <p className="text-[11px] sm:text-sm font-semibold text-blue-100/90 mt-1 leading-snug">
                         {liveSession
-                          ? `Batch: ${liveSession.batch || 'AI & Digital Marketing'} • ${liveSession.trainerName}`
+                          ? `${liveSession.batch || 'AI & Digital Marketing'} • ${liveSession.trainerName || 'Faculty Mentor'}`
                           : nextScheduled
                           ? `${nextScheduled.timeSlot || 'Scheduled'} • ${nextScheduled.trainerName || 'Faculty Mentor'}`
                           : 'Scheduled classes will appear here once started by your trainer.'}
                       </p>
+                    </div>
 
-                  {liveSession && (
-                    <>
-                      {/* LIVE Progress Slider */}
-                      <div className="pt-2 space-y-1.5 max-w-xs">
-                        <div className="text-xs font-black text-slate-900 tracking-wider">
-                          LIVE SESSION
-                        </div>
-                        <div className="relative w-full h-1.5 bg-slate-300 rounded-full flex items-center">
-                          <div className="h-full bg-slate-900 rounded-full w-3/5" />
-                          <div className="absolute left-[60%] -translate-x-1/2 w-4 h-4 bg-slate-900 rounded-full border-2 border-white shadow" />
-                        </div>
-                      </div>
-
-                      {/* Tap to Enter Live Stream Action */}
-                      <div className="pt-3">
+                    <div className="pt-1 sm:pt-2 flex items-center gap-2 flex-wrap">
+                      {liveSession ? (
                         <button
                           type="button"
                           onClick={() => handleRequestJoinLive(liveSession)}
-                          className="flex items-center gap-3.5 group cursor-pointer"
+                          className="px-3.5 sm:px-5 py-2 sm:py-2.5 rounded-full bg-white text-slate-900 font-black text-[11px] sm:text-sm shadow-md hover:bg-slate-50 active:scale-95 transition-all cursor-pointer inline-flex items-center gap-1.5"
                         >
-                          <div className="w-12 h-12 rounded-full bg-slate-900 text-white flex items-center justify-center shadow-xl group-hover:scale-105 group-hover:bg-slate-800 transition-all">
-                            <FiPlay className="w-5 h-5 fill-white ml-0.5" />
-                          </div>
-                          <span className="text-sm font-black text-slate-900 group-hover:text-emerald-900 transition-colors">
-                            Tap to Enter Live Stream
-                          </span>
+                          <span className="w-2 h-2 rounded-full bg-rose-500 animate-ping" />
+                          <span>Join Live Class</span>
+                          <span>→</span>
                         </button>
-                      </div>
-                    </>
-                  )}
-                </div>
+                      ) : nextScheduled ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            showToastMessage(
+                              'Reminder set!',
+                              `You will be notified for "${nextScheduled.title}" (${nextScheduled.timeSlot || ''}).`
+                            )
+                          }
+                          className="px-3.5 sm:px-5 py-2 sm:py-2.5 rounded-full bg-white text-slate-900 font-black text-[11px] sm:text-sm shadow-md hover:bg-slate-50 active:scale-95 transition-all cursor-pointer inline-flex items-center gap-1.5"
+                        >
+                          <span>Set Reminder</span>
+                          <span>→</span>
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
 
-                {/* Right 3D Art Illustration */}
-                <div className="relative w-44 h-44 sm:w-52 sm:h-52 flex-shrink-0 self-center">
-                  <img
-                    src="./assets/art_digital_marketing_3d.png"
-                    alt="Digital Marketing 3D"
-                    className="w-full h-full object-contain drop-shadow-md"
-                  />
+                  <div className="w-[38%] sm:w-[40%] md:w-[34%] max-w-[260px] flex items-end justify-end pr-1 sm:pr-4 pt-3 shrink-0 pointer-events-none select-none overflow-hidden">
+                    <img
+                      src={heroImg}
+                      alt={heroTrainerName}
+                      className="w-full max-h-[185px] sm:max-h-[235px] md:max-h-[260px] object-contain object-bottom pointer-events-none select-none drop-shadow-2xl"
+                      onError={(e) => {
+                        e.currentTarget.src = './assets/mentor_custom.png';
+                      }}
+                    />
+                  </div>
                 </div>
-              </div>
-            </div>
               );
             })()}
 
