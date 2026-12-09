@@ -1,6 +1,8 @@
 package com.rizeworld.liveclass;
 
 import android.app.Activity;
+import android.Manifest;
+import android.content.pm.PackageManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -55,7 +57,9 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -93,14 +97,19 @@ public class ScreenCaptureService extends Service {
     private String serverUrl = "https://backend.rizeworldclasses.in";
     private String roomId = "SES-LIVE-101";
     private long lastFrameTime = 0;
-    private volatile boolean isUploadingFrame = false;
-    private volatile long uploadStartTime = 0;
+    private final Object frameLock = new Object();
+    private String pendingFramePayload = null;
+    private boolean isFrameUploadLoopRunning = false;
+    private long frameSeqCounter = 0L;
 
     // Internal Device / Social Media Video Audio Capture
     private AudioRecord audioRecord;
     private Thread audioCaptureThread;
     private volatile boolean isAudioCapturing = false;
     private ExecutorService audioNetworkExecutor;
+    private long audioSeqCounter = 0L;
+    private volatile boolean mediaAudioWasActive = false;
+    private final Map<String, Long> unreachableHostUntil = new ConcurrentHashMap<String, Long>();
 
     private static class DrawnStroke {
         Path path;
@@ -223,16 +232,18 @@ public class ScreenCaptureService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        System.setProperty("http.keepAlive", "true");
+        System.setProperty("http.maxConnections", "8");
         mainHandler = new Handler(Looper.getMainLooper());
         projectionManager = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
         windowManager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
-        networkExecutor = Executors.newFixedThreadPool(2);
+        networkExecutor = Executors.newSingleThreadExecutor();
         audioNetworkExecutor = new ThreadPoolExecutor(
                 1,
                 1,
                 0L,
                 TimeUnit.MILLISECONDS,
-                new ArrayBlockingQueue<Runnable>(2),
+                new ArrayBlockingQueue<Runnable>(16),
                 new ThreadPoolExecutor.DiscardOldestPolicy());
     }
 
@@ -605,7 +616,13 @@ public class ScreenCaptureService extends Service {
                 .setOngoing(true)
                 .build();
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            int fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                fgsType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+            }
+            startForeground(NOTIFICATION_ID, notification, fgsType);
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                     NOTIFICATION_ID,
                     notification,
@@ -647,7 +664,7 @@ public class ScreenCaptureService extends Service {
             DisplayMetrics metrics = new DisplayMetrics();
             wm.getDefaultDisplay().getRealMetrics(metrics);
 
-            final int targetWidth = metrics.widthPixels > metrics.heightPixels ? 768 : 480;
+            final int targetWidth = metrics.widthPixels > metrics.heightPixels ? 800 : 520;
             final int targetHeight = Math.max(
                     360,
                     (int) (((float) metrics.heightPixels / (float) metrics.widthPixels) * targetWidth));
@@ -659,6 +676,11 @@ public class ScreenCaptureService extends Service {
 
             hasLoggedFirstUpload = false;
             lastFrameTime = 0;
+            frameSeqCounter = 0L;
+            synchronized (frameLock) {
+                pendingFramePayload = null;
+                isFrameUploadLoopRunning = false;
+            }
             isRunning = true;
 
             imageReader = ImageReader.newInstance(targetWidth, targetHeight, PixelFormat.RGBA_8888, 3);
@@ -679,7 +701,7 @@ public class ScreenCaptureService extends Service {
                         }
 
                         long now = System.currentTimeMillis();
-                        if (now - lastFrameTime < 220) {
+                        if (now - lastFrameTime < 110) {
                             return;
                         }
                         lastFrameTime = now;
@@ -702,7 +724,7 @@ public class ScreenCaptureService extends Service {
                         }
 
                         ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                        cropped.compress(Bitmap.CompressFormat.JPEG, 50, baos);
+                        cropped.compress(Bitmap.CompressFormat.JPEG, 52, baos);
                         cropped.recycle();
 
                         final String base64Jpeg = "data:image/jpeg;base64," +
@@ -746,20 +768,103 @@ public class ScreenCaptureService extends Service {
 
     private boolean hasLoggedFirstUpload = false;
 
-    private void resolveHealthyServerAsync() {
-        final String[] probeHosts = new String[] {
-                serverUrl,
+    private void drainStreamQuietly(InputStream is) {
+        if (is == null) return;
+        try {
+            byte[] buf = new byte[256];
+            while (is.read(buf) != -1) {
+                // Fully drain response body so HTTP keep-alive TLS socket is reused
+            }
+        } catch (Exception ignored) {
+        } finally {
+            try {
+                is.close();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private List<String> buildOrderedHosts(String preferred) {
+        List<String> list = new ArrayList<String>();
+        String[] raw = new String[] {
+                preferred,
                 "https://backend.rizeworldclasses.in",
                 "http://192.168.31.223:5001",
                 "http://10.0.2.2:5001"
         };
-        for (final String candidate : probeHosts) {
-            if (candidate == null || candidate.isEmpty() || candidate.contains("localhost") || candidate.contains("127.0.0.1")) {
+        for (String h : raw) {
+            if (h == null || h.isEmpty() || h.contains("localhost") || h.contains("127.0.0.1")) {
                 continue;
             }
-            new Thread(new Runnable() {
-                @Override
-                public void run() {
+            if (!list.contains(h)) {
+                list.add(h);
+            }
+        }
+        return list;
+    }
+
+    private boolean postJsonWithKeepAlive(String endpointPath, String jsonPayload, int connectTimeoutMs, int readTimeoutMs, boolean logUpload) {
+        List<String> hosts = buildOrderedHosts(serverUrl);
+        long now = System.currentTimeMillis();
+        byte[] bytes = jsonPayload.getBytes(StandardCharsets.UTF_8);
+
+        for (String h : hosts) {
+            Long blockedUntil = unreachableHostUntil.get(h);
+            if (blockedUntil != null && blockedUntil > now && hosts.size() > 1) {
+                continue;
+            }
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(h + endpointPath);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(connectTimeoutMs);
+                conn.setReadTimeout(readTimeoutMs);
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Connection", "Keep-Alive");
+                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                conn.setFixedLengthStreamingMode(bytes.length);
+
+                OutputStream os = conn.getOutputStream();
+                os.write(bytes);
+                os.flush();
+                os.close();
+
+                int code = conn.getResponseCode();
+                if (code >= 200 && code < 300) {
+                    drainStreamQuietly(conn.getInputStream());
+                    unreachableHostUntil.remove(h);
+                    serverUrl = h;
+                    if (logUpload && !hasLoggedFirstUpload) {
+                        hasLoggedFirstUpload = true;
+                        android.util.Log.i("RizeScreenShare", "First screen frame uploaded OK to " + h);
+                    }
+                    conn = null; // Leave open in HTTP keep-alive connection pool
+                    return true;
+                } else {
+                    drainStreamQuietly(conn.getErrorStream());
+                }
+            } catch (Exception e) {
+                // Skip dead fallback hosts for 20s so audio/video chunks don't stall repeatedly
+                unreachableHostUntil.put(h, System.currentTimeMillis() + 20000L);
+                if (logUpload) {
+                    android.util.Log.w("RizeScreenShare", "Upload failed to " + h + ": " + e.getMessage());
+                }
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
+            }
+        }
+        return false;
+    }
+
+    private void resolveHealthyServerAsync() {
+        final List<String> candidates = buildOrderedHosts(serverUrl);
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                for (String candidate : candidates) {
                     HttpURLConnection conn = null;
                     try {
                         URL url = new URL(candidate + "/api/health");
@@ -767,134 +872,76 @@ public class ScreenCaptureService extends Service {
                         conn.setRequestMethod("GET");
                         conn.setConnectTimeout(1500);
                         conn.setReadTimeout(1500);
+                        conn.setRequestProperty("Connection", "Keep-Alive");
                         int code = conn.getResponseCode();
                         if (code >= 200 && code < 300) {
+                            drainStreamQuietly(conn.getInputStream());
                             serverUrl = candidate;
+                            unreachableHostUntil.remove(candidate);
                             android.util.Log.i("RizeScreenShare", "Healthy backend selected: " + candidate);
+                            conn = null;
+                            return;
+                        } else {
+                            drainStreamQuietly(conn.getErrorStream());
                         }
                     } catch (Exception ignored) {
-                    } finally {
-                        if (conn != null) conn.disconnect();
-                    }
-                }
-            }).start();
-        }
-    }
-
-    private void sendStopFrameSignalAsync() {
-        final String targetRoom = roomId;
-        final String preferred = serverUrl;
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                String[] hosts = new String[] {
-                        preferred,
-                        "https://backend.rizeworldclasses.in",
-                        "http://192.168.31.223:5001",
-                        "http://10.0.2.2:5001"
-                };
-                for (String h : hosts) {
-                    if (h == null || h.isEmpty() || h.contains("localhost") || h.contains("127.0.0.1")) continue;
-                    HttpURLConnection conn = null;
-                    try {
-                        URL url = new URL(h + "/api/sessions/" + targetRoom + "/screen-frame");
-                        conn = (HttpURLConnection) url.openConnection();
-                        conn.setRequestMethod("POST");
-                        conn.setConnectTimeout(2000);
-                        conn.setReadTimeout(2000);
-                        conn.setDoOutput(true);
-                        conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-                        byte[] bytes = "{\"active\":false}".getBytes(StandardCharsets.UTF_8);
-                        conn.setFixedLengthStreamingMode(bytes.length);
-                        OutputStream os = conn.getOutputStream();
-                        os.write(bytes);
-                        os.flush();
-                        os.close();
-                        int code = conn.getResponseCode();
-                        if (code >= 200 && code < 300) {
-                            break;
-                        }
-                    } catch (Exception ignored) {
+                        unreachableHostUntil.put(candidate, System.currentTimeMillis() + 20000L);
                     } finally {
                         if (conn != null) conn.disconnect();
                     }
                 }
             }
-        }).start();
+        }, "RizeHealthProbe").start();
+    }
+
+    private void sendStopFrameSignalAsync() {
+        final String targetRoom = roomId;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                postJsonWithKeepAlive("/api/sessions/" + targetRoom + "/screen-frame", "{\"active\":false}", 2000, 2000, false);
+            }
+        }, "RizeStopFrame").start();
     }
 
     private void uploadFrameToBackend(final String base64Jpeg, final boolean active) {
-        if (!active) {
+        if (!active || base64Jpeg == null) {
+            synchronized (frameLock) {
+                pendingFramePayload = null;
+            }
             sendStopFrameSignalAsync();
             return;
         }
         if (networkExecutor == null || networkExecutor.isShutdown())
             return;
-        long now = System.currentTimeMillis();
-        if (isUploadingFrame && (now - uploadStartTime < 1200))
-            return;
-        isUploadingFrame = true;
-        uploadStartTime = now;
+
+        synchronized (frameLock) {
+            pendingFramePayload = base64Jpeg;
+            if (isFrameUploadLoopRunning) {
+                return;
+            }
+            isFrameUploadLoopRunning = true;
+        }
+
         networkExecutor.execute(new Runnable() {
             @Override
             public void run() {
-                try {
-                    String[] hosts = new String[] {
-                            serverUrl,
-                            "https://backend.rizeworldclasses.in",
-                            "http://192.168.31.223:5001",
-                            "http://10.0.2.2:5001"
-                    };
-                    String lastTried = "";
-                    for (String h : hosts) {
-                        if (h == null || h.isEmpty() || h.equals(lastTried) || h.contains("localhost") || h.contains("127.0.0.1"))
-                            continue;
-                        lastTried = h;
-                        HttpURLConnection conn = null;
-                        try {
-                            URL url = new URL(h + "/api/sessions/" + roomId + "/screen-frame");
-                            conn = (HttpURLConnection) url.openConnection();
-                            conn.setRequestMethod("POST");
-                            conn.setConnectTimeout(2000);
-                            conn.setReadTimeout(2000);
-                            conn.setDoOutput(true);
-                            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-
-                            String jsonPayload = base64Jpeg != null
-                                    ? "{\"active\":true,\"frame\":\"" + base64Jpeg + "\"}"
-                                    : "{\"active\":false}";
-
-                            byte[] bytes = jsonPayload.getBytes(StandardCharsets.UTF_8);
-                            conn.setFixedLengthStreamingMode(bytes.length);
-                            OutputStream os = conn.getOutputStream();
-                            os.write(bytes);
-                            os.flush();
-                            os.close();
-
-                            int code = conn.getResponseCode();
-                            if (code >= 200 && code < 300) {
-                                try {
-                                    InputStream is = conn.getInputStream();
-                                    if (is != null) is.close();
-                                } catch (Exception ignored) {}
-                                serverUrl = h;
-                                if (!hasLoggedFirstUpload) {
-                                    hasLoggedFirstUpload = true;
-                                    android.util.Log.i("RizeScreenShare", "First screen frame uploaded OK to " + h);
-                                }
-                                conn = null; // Allow HTTP keep-alive socket reuse
-                                break;
-                            }
-                        } catch (Exception e) {
-                            android.util.Log.w("RizeScreenShare", "Upload failed to " + h + ": " + e.getMessage());
-                        } finally {
-                            if (conn != null) {
-                                conn.disconnect();
-                            }
+                while (isRunning) {
+                    final String frameToSend;
+                    synchronized (frameLock) {
+                        frameToSend = pendingFramePayload;
+                        pendingFramePayload = null;
+                        if (frameToSend == null) {
+                            isFrameUploadLoopRunning = false;
+                            return;
                         }
                     }
-                } finally {
-                    isUploadingFrame = false;
+                    long seq = ++frameSeqCounter;
+                    String jsonPayload = "{\"active\":true,\"seq\":" + seq + ",\"frame\":\"" + frameToSend + "\"}";
+                    postJsonWithKeepAlive("/api/sessions/" + roomId + "/screen-frame", jsonPayload, 2000, 2000, true);
+                }
+                synchronized (frameLock) {
+                    isFrameUploadLoopRunning = false;
                 }
             }
         });
@@ -917,12 +964,12 @@ public class ScreenCaptureService extends Service {
                     .excludeUid(Process.myUid())
                     .build();
 
-            final int sampleRate = 16000;
+            final int sampleRate = 24000;
             final int channelConfig = AudioFormat.CHANNEL_IN_MONO;
             final int audioEncoding = AudioFormat.ENCODING_PCM_16BIT;
 
             int minBufferSize = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioEncoding);
-            int bufferSize = Math.max(minBufferSize, 8000);
+            int bufferSize = Math.max(minBufferSize, 12000);
 
             audioRecord = new AudioRecord.Builder()
                     .setAudioPlaybackCaptureConfig(config)
@@ -940,13 +987,15 @@ public class ScreenCaptureService extends Service {
             }
 
             audioRecord.startRecording();
+            audioSeqCounter = 0L;
             isAudioCapturing = true;
 
             audioCaptureThread = new Thread(new Runnable() {
                 @Override
                 public void run() {
-                    final int CHUNK_SIZE = 3200; // ~100ms @ 16kHz 16-bit mono for low-latency live audio
+                    final int CHUNK_SIZE = 3840; // 80ms @ 24kHz 16-bit mono for smooth reel & music audio
                     byte[] chunkBuffer = new byte[CHUNK_SIZE];
+                    int silentHoldChunks = 0;
 
                     while (isAudioCapturing && audioRecord != null) {
                         int bytesRead = 0;
@@ -971,9 +1020,24 @@ public class ScreenCaptureService extends Service {
                                 if (abs > maxAmp) maxAmp = abs;
                             }
 
-                            if (maxAmp > 120) {
+                            if (maxAmp > 22) {
+                                silentHoldChunks = 14; // ~1.1s holdover so soft music/lyrics never cut
+                            } else if (silentHoldChunks > 0) {
+                                silentHoldChunks--;
+                            }
+
+                            boolean shouldSend = (maxAmp > 22) || (silentHoldChunks > 0);
+                            boolean activeForEchoGuard = (maxAmp > 40) || (silentHoldChunks > 4);
+
+                            if (activeForEchoGuard != mediaAudioWasActive) {
+                                mediaAudioWasActive = activeForEchoGuard;
+                                MainActivity.notifyJsMediaAudioActive(activeForEchoGuard);
+                            }
+
+                            if (shouldSend) {
+                                final long seq = ++audioSeqCounter;
                                 final String base64Pcm = Base64.encodeToString(chunkBuffer, 0, bytesRead, Base64.NO_WRAP);
-                                sendAudioChunkToServer(base64Pcm);
+                                sendAudioChunkToServer(base64Pcm, seq);
                             }
                         }
                     }
@@ -987,6 +1051,10 @@ public class ScreenCaptureService extends Service {
 
     private void stopAudioCapture() {
         isAudioCapturing = false;
+        if (mediaAudioWasActive) {
+            mediaAudioWasActive = false;
+            MainActivity.notifyJsMediaAudioActive(false);
+        }
         if (audioNetworkExecutor instanceof ThreadPoolExecutor) {
             try {
                 ((ThreadPoolExecutor) audioNetworkExecutor).getQueue().clear();
@@ -1048,59 +1116,15 @@ public class ScreenCaptureService extends Service {
         return header;
     }
 
-    private void sendAudioChunkToServer(final String base64Pcm) {
+    private void sendAudioChunkToServer(final String base64Pcm, final long seq) {
         if (audioNetworkExecutor == null || audioNetworkExecutor.isShutdown()) {
             return;
         }
         audioNetworkExecutor.execute(new Runnable() {
             @Override
             public void run() {
-                String[] hosts = new String[] {
-                        serverUrl,
-                        "https://backend.rizeworldclasses.in",
-                        "http://192.168.31.223:5001",
-                        "http://10.0.2.2:5001"
-                };
-                String lastTried = "";
-                for (String h : hosts) {
-                    if (h == null || h.isEmpty() || h.equals(lastTried) || h.contains("localhost") || h.contains("127.0.0.1")) continue;
-                    lastTried = h;
-                    HttpURLConnection conn = null;
-                    try {
-                        URL url = new URL(h + "/api/sessions/" + roomId + "/audio-chunk");
-                        conn = (HttpURLConnection) url.openConnection();
-                        conn.setRequestMethod("POST");
-                        conn.setConnectTimeout(1500);
-                        conn.setReadTimeout(1500);
-                        conn.setDoOutput(true);
-                        conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-
-                        String json = "{\"pcmBase64\":\"" + base64Pcm + "\",\"sr\":16000,\"senderId\":\"RW-MEDIA-AUDIO\"}";
-                        byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
-                        conn.setFixedLengthStreamingMode(bytes.length);
-
-                        OutputStream os = conn.getOutputStream();
-                        os.write(bytes);
-                        os.flush();
-                        os.close();
-
-                        int code = conn.getResponseCode();
-                        if (code >= 200 && code < 300) {
-                            try {
-                                InputStream is = conn.getInputStream();
-                                if (is != null) is.close();
-                            } catch (Exception ignored) {}
-                            serverUrl = h;
-                            conn = null; // Reuse HTTP keep-alive socket for smooth consecutive chunks
-                            break;
-                        }
-                    } catch (Exception ignored) {
-                    } finally {
-                        if (conn != null) {
-                            conn.disconnect();
-                        }
-                    }
-                }
+                String json = "{\"pcmBase64\":\"" + base64Pcm + "\",\"sr\":24000,\"seq\":" + seq + ",\"senderId\":\"RW-MEDIA-AUDIO\"}";
+                postJsonWithKeepAlive("/api/sessions/" + roomId + "/audio-chunk", json, 1500, 1500, false);
             }
         });
     }

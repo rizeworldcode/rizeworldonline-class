@@ -504,6 +504,12 @@ export default function LiveClassRoom({ user, session, onLeave }) {
   const mediaRecorderRef = useRef(null);
   const playbackCtxRef = useRef(null);
   const nextAudioTimeBySenderRef = useRef(new Map());
+  const lastAudioSeqBySenderRef = useRef(new Map());
+  const lastScreenSocketAtRef = useRef(0);
+  const lastScreenSeqRef = useRef(0);
+  const isMediaAudioActiveRef = useRef(false);
+  const mediaDuckTimerRef = useRef(null);
+  const rtcDisconnectTimersRef = useRef(new Map());
   const displayStreamRef = useRef(null);
   const screenVideoIntervalRef = useRef(null);
   const hiddenScreenVideoRef = useRef(null);
@@ -591,8 +597,8 @@ export default function LiveClassRoom({ user, session, onLeave }) {
   const lastTapTimeRef = useRef(0);
   const trainerCanvasDimsRef = useRef({ w: 0, h: 0 });
 
-  // Ultra-low-latency Web Audio PCM playback (~80-130ms, zero gap, auto jitter-catchup)
-  const playPcmChunk = useCallback((pcmData, sampleRate = 16000, senderKey = 'DEFAULT') => {
+  // Ultra-low-latency Web Audio PCM playback with sequence ordering, adaptive media pre-buffer & click-free restart
+  const playPcmChunk = useCallback((pcmData, sampleRate = 16000, senderKey = 'DEFAULT', seq = 0) => {
     if (!pcmData) return;
     try {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -600,10 +606,21 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       if (!playbackCtxRef.current || playbackCtxRef.current.state === 'closed') {
         playbackCtxRef.current = new AudioCtx();
         nextAudioTimeBySenderRef.current.clear();
+        lastAudioSeqBySenderRef.current.clear();
       }
       const ctx = playbackCtxRef.current;
       if (ctx.state === 'suspended') {
         ctx.resume().catch(() => {});
+      }
+
+      const sKey = String(senderKey || 'DEFAULT').trim().toUpperCase();
+      const numSeq = Number(seq) || 0;
+      if (numSeq > 0) {
+        const prevSeq = lastAudioSeqBySenderRef.current.get(sKey) || 0;
+        if (numSeq > 3 && prevSeq > 0 && numSeq <= prevSeq && prevSeq - numSeq < 500) {
+          return;
+        }
+        lastAudioSeqBySenderRef.current.set(sKey, numSeq);
       }
 
       let int16;
@@ -631,20 +648,26 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       if (!int16.length) return;
 
       const sr = Number(sampleRate) || 16000;
-      const audioBuffer = ctx.createBuffer(1, int16.length, sr);
-      const floatChannel = audioBuffer.getChannelData(0);
-      for (let i = 0; i < int16.length; i += 1) {
-        floatChannel[i] = int16[i] / 32768;
+      const now = ctx.currentTime;
+      const isMediaStream =
+        sKey === 'RW-MEDIA-AUDIO' || sKey === 'RW-WEB-MEDIA-AUDIO' || sKey === 'RW-SYSTEM-AUDIO';
+      const preBufferSec = isMediaStream ? 0.14 : 0.07;
+      const maxAheadSec = isMediaStream ? 0.85 : 0.48;
+
+      let scheduledAt = nextAudioTimeBySenderRef.current.get(sKey) || 0;
+      const isGapRestart = scheduledAt < now;
+      if (isGapRestart) {
+        scheduledAt = now + preBufferSec;
+      } else if (scheduledAt - now > maxAheadSec) {
+        return;
       }
 
-      const now = ctx.currentTime;
-      const sKey = String(senderKey || 'DEFAULT').trim().toUpperCase();
-      let scheduledAt = nextAudioTimeBySenderRef.current.get(sKey) || 0;
-      // Smooth jitter window per sender: initialize 60ms ahead on underrun, never collide across senders.
-      if (scheduledAt < now) {
-        scheduledAt = now + 0.06;
-      } else if (scheduledAt - now > 0.36) {
-        return;
+      const audioBuffer = ctx.createBuffer(1, int16.length, sr);
+      const floatChannel = audioBuffer.getChannelData(0);
+      const fadeSamples = isGapRestart ? Math.min(Math.round(sr * 0.003), Math.floor(int16.length / 4)) : 0;
+      for (let i = 0; i < int16.length; i += 1) {
+        const sample = int16[i] / 32768;
+        floatChannel[i] = i < fadeSamples ? sample * (i / fadeSamples) : sample;
       }
 
       const src = ctx.createBufferSource();
@@ -743,12 +766,21 @@ export default function LiveClassRoom({ user, session, onLeave }) {
     rtcPeersRef.current.delete(peerIdUpper);
     webrtcConnectedPeersRef.current.delete(peerIdUpper);
     nextAudioTimeBySenderRef.current.delete(peerIdUpper);
+    lastAudioSeqBySenderRef.current.delete(peerIdUpper);
+    const oldTimer = rtcDisconnectTimersRef.current.get(peerIdUpper);
+    if (oldTimer) {
+      clearTimeout(oldTimer);
+      rtcDisconnectTimersRef.current.delete(peerIdUpper);
+    }
   }, []);
 
   const closeAllRtcPeers = useCallback(() => {
     Array.from(rtcPeersRef.current.keys()).forEach((k) => closeRtcPeer(k));
     remotePeerIdsRef.current.clear();
     nextAudioTimeBySenderRef.current.clear();
+    lastAudioSeqBySenderRef.current.clear();
+    rtcDisconnectTimersRef.current.forEach((t) => clearTimeout(t));
+    rtcDisconnectTimersRef.current.clear();
   }, [closeRtcPeer]);
 
   const syncMicTrackToAllPeers = useCallback((audioTrack) => {
@@ -989,7 +1021,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       });
     });
 
-    const handlePcmPayload = ({ pcm, sr, senderId, webrtcOwnerId }) => {
+    const handlePcmPayload = ({ pcm, sr, seq, senderId, webrtcOwnerId }) => {
       const myId = String(user?.instituteId || (isTrainer ? 'RW-TRN-104' : 'RW-STU-2026')).trim().toUpperCase();
       const sId = String(senderId || '').trim().toUpperCase();
       const ownerUpper = String(webrtcOwnerId || sId || '').trim().toUpperCase();
@@ -1001,7 +1033,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       if (sId && webrtcConnectedPeersRef.current.has(sId)) return;
       if (ownerUpper && webrtcConnectedPeersRef.current.has(ownerUpper)) return;
       if (pcm) {
-        playPcmChunk(pcm, sr, sId || 'DEFAULT');
+        playPcmChunk(pcm, sr, sId || 'DEFAULT', seq);
       }
     };
 
@@ -1060,9 +1092,29 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         const cs = pc.connectionState;
         const ics = pc.iceConnectionState;
         if (cs === 'connected' || ics === 'connected' || ics === 'completed') {
+          const dt = rtcDisconnectTimersRef.current.get(remoteIdUpper);
+          if (dt) {
+            clearTimeout(dt);
+            rtcDisconnectTimersRef.current.delete(remoteIdUpper);
+          }
           webrtcConnectedPeersRef.current.add(remoteIdUpper);
         } else if (cs === 'failed' || cs === 'closed' || ics === 'failed' || ics === 'closed') {
+          const dt = rtcDisconnectTimersRef.current.get(remoteIdUpper);
+          if (dt) {
+            clearTimeout(dt);
+            rtcDisconnectTimersRef.current.delete(remoteIdUpper);
+          }
           webrtcConnectedPeersRef.current.delete(remoteIdUpper);
+        } else if (cs === 'disconnected' || ics === 'disconnected') {
+          if (!rtcDisconnectTimersRef.current.has(remoteIdUpper)) {
+            const dt = setTimeout(() => {
+              rtcDisconnectTimersRef.current.delete(remoteIdUpper);
+              if (pc.connectionState !== 'connected' && pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed') {
+                webrtcConnectedPeersRef.current.delete(remoteIdUpper);
+              }
+            }, 1500);
+            rtcDisconnectTimersRef.current.set(remoteIdUpper, dt);
+          }
         }
       };
 
@@ -1361,9 +1413,18 @@ export default function LiveClassRoom({ user, session, onLeave }) {
     });
 
     // Receive live Cross-App Screen Share frame (from Trainer OR Student — syncs to BOTH!)
-    socket.on('screen_frame', ({ frame, presenterName }) => {
+    socket.on('screen_frame', ({ frame, presenterName, seq }) => {
       if (isLocalScreenSharingRef.current) return;
       if (frame) {
+        const frameSeq = Number(seq) || 0;
+        const prevSeq = lastScreenSeqRef.current || 0;
+        if (frameSeq > 3 && prevSeq > 0 && frameSeq < prevSeq && prevSeq - frameSeq < 200) {
+          return;
+        }
+        if (frameSeq > 0) {
+          lastScreenSeqRef.current = frameSeq;
+        }
+        lastScreenSocketAtRef.current = Date.now();
         setSharedScreenFrame(frame);
         setIsSystemScreenSharing(true);
         if (presenterName) setScreenPresenterName(presenterName);
@@ -1377,6 +1438,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         if (presenterName) setScreenPresenterName(presenterName);
         setMainMode('screen');
       } else {
+        lastScreenSeqRef.current = 0;
         setIsLocalScreenSharing(false);
         isLocalScreenSharingRef.current = false;
         setSharedScreenFrame(null);
@@ -2679,6 +2741,8 @@ export default function LiveClassRoom({ user, session, onLeave }) {
 
         const emitVoiceBuffer = (pcmBuffer, rate) => {
           if (!micStreamRef.current) return;
+          // Duck speaker-bleed mic PCM while Trainer device's internal Reel/Media audio is streaming cleanly
+          if (isTrainer && isMediaAudioActiveRef.current) return;
           // If every active remote peer already has live WebRTC Opus audio connected, skip Socket PCM
           if (remotePeerIdsRef.current.size > 0) {
             let allViaWebRtc = true;
@@ -2724,8 +2788,8 @@ export default function LiveClassRoom({ user, session, onLeave }) {
                         const a = Math.abs(this.buf[k]);
                         if (a > maxAmp) maxAmp = a;
                       }
-                      const active = maxAmp >= 0.005 || (currentTime - this.lastSpeechAt <= 0.45);
-                      if (maxAmp >= 0.005) this.lastSpeechAt = currentTime;
+                      const active = maxAmp >= 0.0018 || (currentTime - this.lastSpeechAt <= 1.2);
+                      if (maxAmp >= 0.0018) this.lastSpeechAt = currentTime;
                       if (active) {
                         const outLen = Math.floor(this.frameSize / this.stride);
                         const int16 = new Int16Array(outLen);
@@ -2792,9 +2856,9 @@ export default function LiveClassRoom({ user, session, onLeave }) {
               if (abs > maxAmp) maxAmp = abs;
             }
             const now = Date.now();
-            if (maxAmp >= 0.006) {
+            if (maxAmp >= 0.002) {
               lastSpeechAt = now;
-            } else if (now - lastSpeechAt > 360) {
+            } else if (now - lastSpeechAt > 1200) {
               return;
             }
 
@@ -2876,6 +2940,17 @@ export default function LiveClassRoom({ user, session, onLeave }) {
   );
 
   const stopLocalScreenShare = useCallback(() => {
+    if (mediaDuckTimerRef.current) {
+      clearTimeout(mediaDuckTimerRef.current);
+      mediaDuckTimerRef.current = null;
+    }
+    if (isMediaAudioActiveRef.current) {
+      isMediaAudioActiveRef.current = false;
+      micStreamRef.current?.getAudioTracks?.().forEach((t) => {
+        t.enabled = true;
+      });
+    }
+    lastScreenSeqRef.current = 0;
     if (window.AndroidNative?.stopSystemScreenShare) {
       window.AndroidNative.stopSystemScreenShare();
     }
@@ -2931,12 +3006,22 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         setScreenPresenterName(myDisplayName);
         setMainMode('screen');
       } else {
+        lastScreenSeqRef.current = 0;
+        if (mediaDuckTimerRef.current) {
+          clearTimeout(mediaDuckTimerRef.current);
+          mediaDuckTimerRef.current = null;
+        }
+        isMediaAudioActiveRef.current = false;
+        micStreamRef.current?.getAudioTracks?.().forEach((t) => {
+          t.enabled = true;
+        });
         setSharedScreenFrame(null);
         setScreenPresenterName('');
         pushScreenFrameToBackend(null, false);
         setMainMode('video');
       }
       if (socketRef.current) {
+        const effectiveRole = isTrainer ? 'trainer' : (user?.role || 'student');
         socketRef.current.emit('screen_share_state', {
           roomId,
           active: !!active,
@@ -2947,16 +3032,46 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       }
     };
 
+    window.onNativeMediaAudioActive = (active) => {
+      if (!isTrainer) return;
+      if (mediaDuckTimerRef.current) {
+        clearTimeout(mediaDuckTimerRef.current);
+        mediaDuckTimerRef.current = null;
+      }
+      if (active) {
+        isMediaAudioActiveRef.current = true;
+        micStreamRef.current?.getAudioTracks?.().forEach((t) => {
+          t.enabled = false;
+        });
+      } else {
+        mediaDuckTimerRef.current = setTimeout(() => {
+          mediaDuckTimerRef.current = null;
+          isMediaAudioActiveRef.current = false;
+          micStreamRef.current?.getAudioTracks?.().forEach((t) => {
+            t.enabled = true;
+          });
+        }, 1100);
+      }
+    };
+
     return () => {
       delete window.onNativeScreenFrame;
       delete window.onNativeScreenShareState;
+      delete window.onNativeMediaAudioActive;
+      if (mediaDuckTimerRef.current) {
+        clearTimeout(mediaDuckTimerRef.current);
+        mediaDuckTimerRef.current = null;
+      }
     };
   }, [roomId, isTrainer, user, myInstituteId, myDisplayName, pushScreenFrameToBackend]);
 
-  // Poll /api/sessions/:roomId/screen-frame every 850ms so BOTH Trainer & Students receive frames reliably!
+  // Poll /api/sessions/:roomId/screen-frame every 850ms only as fallback when Socket frames stop arriving
   useEffect(() => {
     let failCount = 0;
     const timer = setInterval(async () => {
+      if (socketRef.current?.connected && Date.now() - lastScreenSocketAtRef.current < 2400) {
+        return;
+      }
       const controller = new AbortController();
       const abortTimer = setTimeout(() => controller.abort(), 1800);
       try {
@@ -2966,6 +3081,17 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         const data = await res.json();
         failCount = 0;
         if (data && data.active && data.frame) {
+          if (socketRef.current?.connected && Date.now() - lastScreenSocketAtRef.current < 2400) {
+            return;
+          }
+          const pollSeq = Number(data.seq) || 0;
+          const prevSeq = lastScreenSeqRef.current || 0;
+          if (pollSeq > 3 && prevSeq > 0 && pollSeq <= prevSeq && prevSeq - pollSeq < 200) {
+            return;
+          }
+          if (pollSeq > 0) {
+            lastScreenSeqRef.current = pollSeq;
+          }
           setSharedScreenFrame(data.frame);
           setIsSystemScreenSharing(true);
           if (data.presenterName) setScreenPresenterName(data.presenterName);
@@ -2973,6 +3099,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
             setMainMode('screen');
           }
         } else if (data && data.active === false && isSystemScreenSharing && !isLocalScreenSharingRef.current) {
+          lastScreenSeqRef.current = 0;
           setIsSystemScreenSharing(false);
           setSharedScreenFrame(null);
           setScreenPresenterName('');

@@ -2098,13 +2098,23 @@ app.get('/api/sessions/:sessionId/hand-raises', (req, res) => {
 // POST /api/sessions/:sessionId/screen-frame - Receives frames directly from Android Native Foreground Service or Browser/File Share
 app.post('/api/sessions/:sessionId/screen-frame', (req, res) => {
   const { sessionId } = req.params;
-  const { active, frame, presenterId, presenterName, presenterRole } = req.body || {};
+  const { active, frame, seq, presenterId, presenterName, presenterRole } = req.body || {};
   const room = getOrCreateLiveRoom(sessionId);
-
-  room.isScreenSharing = !!active;
-  room.latestScreenFrame = active ? frame : null;
+  const frameSeq = Number(seq) || 0;
 
   if (active && frame) {
+    if (
+      frameSeq > 3 &&
+      room.isScreenSharing &&
+      room.screenFrameSeq > 0 &&
+      frameSeq < room.screenFrameSeq &&
+      room.screenFrameSeq - frameSeq < 200
+    ) {
+      return res.json({ success: true, ignoredStale: true });
+    }
+    room.isScreenSharing = true;
+    room.latestScreenFrame = frame;
+    room.screenFrameSeq = frameSeq > 0 ? frameSeq : (room.screenFrameSeq || 0) + 1;
     room.mode = 'screen';
     if (presenterId !== undefined) room.screenPresenterId = presenterId || '';
     if (presenterName !== undefined) room.screenPresenterName = presenterName || '';
@@ -2112,6 +2122,7 @@ app.post('/api/sessions/:sessionId/screen-frame', (req, res) => {
     const payload = {
       frame,
       active: true,
+      seq: room.screenFrameSeq,
       roomId: sessionId,
       presenterId: room.screenPresenterId || '',
       presenterName: room.screenPresenterName || '',
@@ -2128,6 +2139,7 @@ app.post('/api/sessions/:sessionId/screen-frame', (req, res) => {
       if (key === sessionId || liveRooms[key]?.isScreenSharing) {
         liveRooms[key].isScreenSharing = false;
         liveRooms[key].latestScreenFrame = null;
+        liveRooms[key].screenFrameSeq = 0;
         liveRooms[key].screenPresenterId = '';
         liveRooms[key].screenPresenterName = '';
         liveRooms[key].screenPresenterRole = '';
@@ -2155,6 +2167,7 @@ app.get('/api/sessions/:sessionId/screen-frame', (req, res) => {
   return res.json({
     success: true,
     active: sharing,
+    seq: sharing ? (screenRoom.screenFrameSeq || 0) : 0,
     frame: sharing ? screenRoom.latestScreenFrame : null,
     presenterId: sharing ? (screenRoom.screenPresenterId || '') : '',
     presenterName: sharing ? (screenRoom.screenPresenterName || '') : '',
@@ -2165,17 +2178,18 @@ app.get('/api/sessions/:sessionId/screen-frame', (req, res) => {
 // POST /api/sessions/:sessionId/audio-chunk - Receives internal device / media audio frames directly from Android Native Service
 app.post('/api/sessions/:sessionId/audio-chunk', (req, res) => {
   const { sessionId } = req.params;
-  const { audio, pcmBase64, sr, senderId } = req.body || {};
+  const { audio, pcmBase64, sr, seq, senderId } = req.body || {};
   const sId = senderId || 'RW-MEDIA-AUDIO';
   const sUpper = String(sId).trim().toUpperCase();
   const isMediaRelay = sUpper === 'RW-MEDIA-AUDIO' || sUpper === 'RW-SYSTEM-AUDIO';
   const targetVoiceRoom = isMediaRelay ? `${sessionId}_students` : sessionId;
   const targetMainRoom = isMediaRelay ? `${sessionId}_students` : sessionId;
+  const audioSeq = Number(seq) || 0;
 
   if (pcmBase64) {
     try {
       const pcmBuf = Buffer.from(pcmBase64, 'base64');
-      const payload = { pcm: pcmBuf, sr: Number(sr) || 16000, senderId: sId };
+      const payload = { pcm: pcmBuf, sr: Number(sr) || 16000, seq: audioSeq, senderId: sId };
       voiceNs.to(targetVoiceRoom).emit('pcm_audio', payload);
       io.to(targetMainRoom).emit('pcm_audio', payload);
     } catch (e) { }
@@ -2647,11 +2661,22 @@ io.on('connection', (socket) => {
   });
 
   // Real-time Cross-App Screen Share Frame Relay (from Android MediaProjection or DisplayMedia — Trainer or Student)
-  socket.on('screen_frame', ({ roomId, frame, presenterId, presenterName, presenterRole }) => {
+  socket.on('screen_frame', ({ roomId, frame, seq, presenterId, presenterName, presenterRole }) => {
     const rId = roomId || socket.roomId || 'SES-LIVE-101';
     const room = getOrCreateLiveRoom(rId);
+    const frameSeq = Number(seq) || 0;
+    if (
+      frameSeq > 3 &&
+      room.isScreenSharing &&
+      room.screenFrameSeq > 0 &&
+      frameSeq < room.screenFrameSeq &&
+      room.screenFrameSeq - frameSeq < 200
+    ) {
+      return;
+    }
     room.isScreenSharing = true;
     room.latestScreenFrame = frame;
+    room.screenFrameSeq = frameSeq > 0 ? frameSeq : (room.screenFrameSeq || 0) + 1;
     room.screenPresenterId = presenterId || (socket.user && socket.user.instituteId) || '';
     room.screenPresenterName = presenterName || (socket.user && socket.user.name) || 'Presenter';
     room.screenPresenterRole = presenterRole || (socket.user && socket.user.role) || 'trainer';
@@ -2662,6 +2687,7 @@ io.on('connection', (socket) => {
     socket.to(rId).emit('screen_frame', {
       frame,
       active: true,
+      seq: room.screenFrameSeq,
       presenterId: room.screenPresenterId,
       presenterName: room.screenPresenterName,
       presenterRole: room.screenPresenterRole,
@@ -2675,6 +2701,7 @@ io.on('connection', (socket) => {
     room.isScreenSharing = !!active;
     if (!active) {
       room.latestScreenFrame = null;
+      room.screenFrameSeq = 0;
       room.screenPresenterId = '';
       room.screenPresenterName = '';
       room.screenPresenterRole = '';

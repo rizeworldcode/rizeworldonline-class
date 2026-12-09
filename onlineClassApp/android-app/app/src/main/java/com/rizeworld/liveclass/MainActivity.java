@@ -363,6 +363,13 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void startSystemScreenShareWithUser(final String serverUrl, final String roomId,
+                final boolean goHome, final String presenterId, final String presenterName,
+                final String presenterRole) {
+            startSystemScreenShareWithConfig(serverUrl, roomId, goHome);
+        }
+
+        @JavascriptInterface
         public void startSystemScreenShareWithConfig(final String serverUrl, final String roomId,
                 final boolean goHome) {
             if (activity == null || activity.mainHandler == null)
@@ -534,6 +541,22 @@ public class MainActivity extends Activity {
                     if (inst.webView != null) {
                         inst.webView.evaluateJavascript(
                                 "window.onNativeScreenFrame && window.onNativeScreenFrame('" + base64Jpeg + "')",
+                                null);
+                    }
+                }
+            });
+        }
+    }
+
+    public static void notifyJsMediaAudioActive(final boolean active) {
+        final MainActivity inst = currentInstance;
+        if (inst != null && inst.mainHandler != null) {
+            inst.mainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (inst.webView != null) {
+                        inst.webView.evaluateJavascript(
+                                "window.onNativeMediaAudioActive && window.onNativeMediaAudioActive(" + active + ")",
                                 null);
                     }
                 }
