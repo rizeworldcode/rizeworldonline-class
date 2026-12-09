@@ -651,8 +651,8 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       const now = ctx.currentTime;
       const isMediaStream =
         sKey === 'RW-MEDIA-AUDIO' || sKey === 'RW-WEB-MEDIA-AUDIO' || sKey === 'RW-SYSTEM-AUDIO';
-      const preBufferSec = isMediaStream ? 0.14 : 0.07;
-      const maxAheadSec = isMediaStream ? 0.85 : 0.48;
+      const preBufferSec = isMediaStream ? 0.22 : 0.08;
+      const maxAheadSec = isMediaStream ? 0.95 : 0.5;
 
       let scheduledAt = nextAudioTimeBySenderRef.current.get(sKey) || 0;
       const isGapRestart = scheduledAt < now;

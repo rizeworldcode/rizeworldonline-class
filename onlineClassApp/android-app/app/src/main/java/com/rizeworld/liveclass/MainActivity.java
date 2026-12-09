@@ -51,6 +51,9 @@ public class MainActivity extends Activity {
     private ValueCallback<Uri[]> filePathCallback;
     private String pendingServerUrl = "https://backend.rizeworldclasses.in";
     private String pendingRoomId = "SES-LIVE-101";
+    private String pendingPresenterId = "";
+    private String pendingPresenterName = "";
+    private String pendingPresenterRole = "trainer";
     private boolean autoMinimizeOnStart = true;
 
     @Override
@@ -366,6 +369,16 @@ public class MainActivity extends Activity {
         public void startSystemScreenShareWithUser(final String serverUrl, final String roomId,
                 final boolean goHome, final String presenterId, final String presenterName,
                 final String presenterRole) {
+            if (activity != null && activity.mainHandler != null) {
+                activity.mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        activity.pendingPresenterId = presenterId != null ? presenterId : "";
+                        activity.pendingPresenterName = presenterName != null ? presenterName : "";
+                        activity.pendingPresenterRole = presenterRole != null && !presenterRole.isEmpty() ? presenterRole : "trainer";
+                    }
+                });
+            }
             startSystemScreenShareWithConfig(serverUrl, roomId, goHome);
         }
 
@@ -495,6 +508,9 @@ public class MainActivity extends Activity {
                 serviceIntent.putExtra("resultData", data);
                 serviceIntent.putExtra("serverUrl", pendingServerUrl);
                 serviceIntent.putExtra("roomId", pendingRoomId);
+                serviceIntent.putExtra("presenterId", pendingPresenterId);
+                serviceIntent.putExtra("presenterName", pendingPresenterName);
+                serviceIntent.putExtra("presenterRole", pendingPresenterRole);
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     startForegroundService(serviceIntent);

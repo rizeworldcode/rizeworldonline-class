@@ -9,7 +9,7 @@
   ],
   "java.errors.incompleteClasspath.severity": "ignore",
   "java.autobuild.enabled": false,
-  "java.configuration.updateBuildConfiguration": "disabled",
+  "java.configuration.updateBuildConfiguration": "automatic",
   "java.import.gradle.enabled": false,
   "java.import.maven.enabled": false,
   "java.project.sourcePaths": [

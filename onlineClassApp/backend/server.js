@@ -1,6 +1,7 @@
 const express = require('express');
 const http = require('http');
 const https = require('https');
+const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
 const { Server } = require('socket.io');
@@ -2095,65 +2096,88 @@ app.get('/api/sessions/:sessionId/hand-raises', (req, res) => {
   return res.json({ success: true, raisedHands: getRaisedHandsForSession(sessionId) });
 });
 
+function publishScreenFrameToRoom(sessionId, { frame, seq, presenterId, presenterName, presenterRole }) {
+  const room = getOrCreateLiveRoom(sessionId);
+  const frameSeq = Number(seq) || 0;
+  if (
+    frameSeq > 3 &&
+    room.isScreenSharing &&
+    room.screenFrameSeq > 0 &&
+    frameSeq < room.screenFrameSeq &&
+    room.screenFrameSeq - frameSeq < 200
+  ) {
+    return false;
+  }
+  room.isScreenSharing = true;
+  room.latestScreenFrame = frame;
+  room.screenFrameSeq = frameSeq > 0 ? frameSeq : (room.screenFrameSeq || 0) + 1;
+  room.mode = 'screen';
+  if (presenterId !== undefined) room.screenPresenterId = presenterId || '';
+  if (presenterName !== undefined) room.screenPresenterName = presenterName || '';
+  if (presenterRole !== undefined) room.screenPresenterRole = presenterRole || 'trainer';
+
+  const payload = {
+    frame,
+    active: true,
+    seq: room.screenFrameSeq,
+    roomId: sessionId,
+    presenterId: room.screenPresenterId || '',
+    presenterName: room.screenPresenterName || '',
+    presenterRole: room.screenPresenterRole || 'trainer',
+  };
+  io.to(sessionId).emit('mode_switched', { mode: 'screen' });
+  io.to(sessionId).emit('screen_frame', payload);
+  if (sessionId !== 'SES-LIVE-101') {
+    io.to('SES-LIVE-101').emit('mode_switched', { mode: 'screen' });
+    io.to('SES-LIVE-101').emit('screen_frame', payload);
+  }
+  return true;
+}
+
+function stopScreenShareInRoom(sessionId) {
+  for (const key of Object.keys(liveRooms)) {
+    if (key === sessionId || liveRooms[key]?.isScreenSharing) {
+      liveRooms[key].isScreenSharing = false;
+      liveRooms[key].latestScreenFrame = null;
+      liveRooms[key].screenFrameSeq = 0;
+      liveRooms[key].screenPresenterId = '';
+      liveRooms[key].screenPresenterName = '';
+      liveRooms[key].screenPresenterRole = '';
+      if (liveRooms[key].mode === 'screen') {
+        liveRooms[key].mode = 'video';
+      }
+    }
+  }
+  io.to(sessionId).emit('mode_switched', { mode: 'video' });
+  io.to(sessionId).emit('screen_share_state', { active: false });
+  if (sessionId !== 'SES-LIVE-101') {
+    io.to('SES-LIVE-101').emit('mode_switched', { mode: 'video' });
+    io.to('SES-LIVE-101').emit('screen_share_state', { active: false });
+  }
+}
+
+function emitInternalMediaPcmToRoom(sessionId, pcmBuf, sampleRate = 24000, seq = 0, senderId = 'RW-MEDIA-AUDIO') {
+  const sUpper = String(senderId || '').trim().toUpperCase();
+  const isMediaRelay = sUpper === 'RW-MEDIA-AUDIO' || sUpper === 'RW-SYSTEM-AUDIO';
+  const targetVoiceRoom = isMediaRelay ? `${sessionId}_students` : sessionId;
+  const targetMainRoom = isMediaRelay ? `${sessionId}_students` : sessionId;
+  const payload = { pcm: pcmBuf, sr: Number(sampleRate) || 24000, seq: Number(seq) || 0, senderId };
+  voiceNs.to(targetVoiceRoom).emit('pcm_audio', payload);
+  io.to(targetMainRoom).emit('pcm_audio', payload);
+}
+
 // POST /api/sessions/:sessionId/screen-frame - Receives frames directly from Android Native Foreground Service or Browser/File Share
 app.post('/api/sessions/:sessionId/screen-frame', (req, res) => {
   const { sessionId } = req.params;
   const { active, frame, seq, presenterId, presenterName, presenterRole } = req.body || {};
-  const room = getOrCreateLiveRoom(sessionId);
-  const frameSeq = Number(seq) || 0;
 
   if (active && frame) {
-    if (
-      frameSeq > 3 &&
-      room.isScreenSharing &&
-      room.screenFrameSeq > 0 &&
-      frameSeq < room.screenFrameSeq &&
-      room.screenFrameSeq - frameSeq < 200
-    ) {
+    const accepted = publishScreenFrameToRoom(sessionId, { frame, seq, presenterId, presenterName, presenterRole });
+    if (!accepted) {
       return res.json({ success: true, ignoredStale: true });
     }
-    room.isScreenSharing = true;
-    room.latestScreenFrame = frame;
-    room.screenFrameSeq = frameSeq > 0 ? frameSeq : (room.screenFrameSeq || 0) + 1;
-    room.mode = 'screen';
-    if (presenterId !== undefined) room.screenPresenterId = presenterId || '';
-    if (presenterName !== undefined) room.screenPresenterName = presenterName || '';
-    if (presenterRole !== undefined) room.screenPresenterRole = presenterRole || 'trainer';
-    const payload = {
-      frame,
-      active: true,
-      seq: room.screenFrameSeq,
-      roomId: sessionId,
-      presenterId: room.screenPresenterId || '',
-      presenterName: room.screenPresenterName || '',
-      presenterRole: room.screenPresenterRole || 'trainer',
-    };
-    io.to(sessionId).emit('mode_switched', { mode: 'screen' });
-    io.to(sessionId).emit('screen_frame', payload);
-    if (sessionId !== 'SES-LIVE-101') {
-      io.to('SES-LIVE-101').emit('mode_switched', { mode: 'screen' });
-      io.to('SES-LIVE-101').emit('screen_frame', payload);
-    }
   } else if (active === false) {
-    for (const key of Object.keys(liveRooms)) {
-      if (key === sessionId || liveRooms[key]?.isScreenSharing) {
-        liveRooms[key].isScreenSharing = false;
-        liveRooms[key].latestScreenFrame = null;
-        liveRooms[key].screenFrameSeq = 0;
-        liveRooms[key].screenPresenterId = '';
-        liveRooms[key].screenPresenterName = '';
-        liveRooms[key].screenPresenterRole = '';
-        if (liveRooms[key].mode === 'screen') {
-          liveRooms[key].mode = 'video';
-        }
-      }
-    }
-    io.to(sessionId).emit('mode_switched', { mode: 'video' });
-    io.to(sessionId).emit('screen_share_state', { active: false });
-    if (sessionId !== 'SES-LIVE-101') {
-      io.to('SES-LIVE-101').emit('mode_switched', { mode: 'video' });
-      io.to('SES-LIVE-101').emit('screen_share_state', { active: false });
-    }
+    stopScreenShareInRoom(sessionId);
   }
 
   return res.json({ success: true });
@@ -2189,9 +2213,7 @@ app.post('/api/sessions/:sessionId/audio-chunk', (req, res) => {
   if (pcmBase64) {
     try {
       const pcmBuf = Buffer.from(pcmBase64, 'base64');
-      const payload = { pcm: pcmBuf, sr: Number(sr) || 16000, seq: audioSeq, senderId: sId };
-      voiceNs.to(targetVoiceRoom).emit('pcm_audio', payload);
-      io.to(targetMainRoom).emit('pcm_audio', payload);
+      emitInternalMediaPcmToRoom(sessionId, pcmBuf, Number(sr) || 16000, audioSeq, sId);
     } catch (e) { }
   } else if (audio) {
     const payload = { audio, senderId: sId };
@@ -3056,6 +3078,166 @@ const HTTPS_PORT = process.env.HTTPS_PORT || 5443;
 const certKeyPath = path.join(__dirname, 'certs', 'server.key');
 const certCrtPath = path.join(__dirname, 'certs', 'server.crt');
 
+function sendWsControlFrame(socket, opcode, payload = Buffer.alloc(0)) {
+  if (!socket || !socket.writable) return;
+  const len = Math.min(payload.length, 125);
+  const frame = Buffer.alloc(2 + len);
+  frame[0] = 0x80 | (opcode & 0x0f);
+  frame[1] = len;
+  if (len > 0) payload.copy(frame, 2, 0, len);
+  try {
+    socket.write(frame);
+  } catch (e) {}
+}
+
+function attachNativeStreamUpgrade(targetServer) {
+  if (!targetServer || targetServer.__rzNativeStreamAttached) return;
+  targetServer.__rzNativeStreamAttached = true;
+
+  targetServer.on('upgrade', (req, socket, head) => {
+    const rawUrl = String(req.url || '');
+    if (!rawUrl.startsWith('/native-stream')) return;
+
+    const wsKey = req.headers['sec-websocket-key'];
+    if (!wsKey) {
+      socket.destroy();
+      return;
+    }
+
+    const acceptKey = crypto
+      .createHash('sha1')
+      .update(`${wsKey}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest('base64');
+
+    socket.setNoDelay(true);
+    socket.write(
+      'HTTP/1.1 101 Switching Protocols\r\n' +
+        'Upgrade: websocket\r\n' +
+        'Connection: Upgrade\r\n' +
+        `Sec-WebSocket-Accept: ${acceptKey}\r\n` +
+        '\r\n'
+    );
+
+    let roomId = 'SES-LIVE-101';
+    let presenterId = '';
+    let presenterName = '';
+    let presenterRole = 'trainer';
+    try {
+      const parsed = new URL(rawUrl, 'http://localhost');
+      roomId = parsed.searchParams.get('roomId') || roomId;
+      presenterId = parsed.searchParams.get('presenterId') || '';
+      presenterName = parsed.searchParams.get('presenterName') || '';
+      presenterRole = parsed.searchParams.get('presenterRole') || 'trainer';
+    } catch (e) {}
+
+    let recvBuf = head && head.length > 0 ? Buffer.from(head) : Buffer.alloc(0);
+    let fragChunks = [];
+    let fragOpcode = 0;
+
+    const handleCompleteMessage = (opcode, msgBuf) => {
+      if (opcode !== 0x2 || !msgBuf || msgBuf.length < 1) return;
+      const msgType = msgBuf[0];
+      if (msgType === 0x01 && msgBuf.length > 5) {
+        const seq = msgBuf.readUInt32BE(1);
+        const frameDataUrl = `data:image/jpeg;base64,${msgBuf.subarray(5).toString('base64')}`;
+        publishScreenFrameToRoom(roomId, {
+          frame: frameDataUrl,
+          seq,
+          presenterId: presenterId || undefined,
+          presenterName: presenterName || undefined,
+          presenterRole: presenterRole || undefined,
+        });
+      } else if (msgType === 0x02 && msgBuf.length > 9) {
+        const seq = msgBuf.readUInt32BE(1);
+        const sr = msgBuf.readUInt32BE(5) || 24000;
+        const pcmBuf = Buffer.from(msgBuf.subarray(9));
+        emitInternalMediaPcmToRoom(roomId, pcmBuf, sr, seq, 'RW-MEDIA-AUDIO');
+      } else if (msgType === 0x03) {
+        stopScreenShareInRoom(roomId);
+      }
+    };
+
+    const parseBufferedFrames = () => {
+      while (recvBuf.length >= 2) {
+        const b0 = recvBuf[0];
+        const b1 = recvBuf[1];
+        const fin = (b0 & 0x80) !== 0;
+        const opcode = b0 & 0x0f;
+        const masked = (b1 & 0x80) !== 0;
+        let payloadLen = b1 & 0x7f;
+        let offset = 2;
+
+        if (payloadLen === 126) {
+          if (recvBuf.length < 4) return;
+          payloadLen = recvBuf.readUInt16BE(2);
+          offset = 4;
+        } else if (payloadLen === 127) {
+          if (recvBuf.length < 10) return;
+          payloadLen = Number(recvBuf.readBigUInt64BE(2));
+          offset = 10;
+        }
+
+        if (payloadLen > 12 * 1024 * 1024) {
+          socket.destroy();
+          return;
+        }
+
+        const maskLen = masked ? 4 : 0;
+        if (recvBuf.length < offset + maskLen + payloadLen) return;
+
+        const payload = Buffer.from(recvBuf.subarray(offset + maskLen, offset + maskLen + payloadLen));
+        if (masked) {
+          const m0 = recvBuf[offset];
+          const m1 = recvBuf[offset + 1];
+          const m2 = recvBuf[offset + 2];
+          const m3 = recvBuf[offset + 3];
+          const maskBytes = [m0, m1, m2, m3];
+          for (let i = 0; i < payload.length; i += 1) {
+            payload[i] ^= maskBytes[i & 3];
+          }
+        }
+
+        recvBuf = recvBuf.subarray(offset + maskLen + payloadLen);
+
+        if (opcode === 0x8) {
+          sendWsControlFrame(socket, 0x8);
+          socket.end();
+          return;
+        }
+        if (opcode === 0x9) {
+          sendWsControlFrame(socket, 0xA, payload);
+          continue;
+        }
+        if (opcode === 0xA) {
+          continue;
+        }
+
+        if (opcode === 0x1 || opcode === 0x2) {
+          fragOpcode = opcode;
+          fragChunks = [payload];
+        } else if (opcode === 0x0) {
+          fragChunks.push(payload);
+        }
+
+        if (fin && (fragOpcode === 0x1 || fragOpcode === 0x2)) {
+          const complete = fragChunks.length === 1 ? fragChunks[0] : Buffer.concat(fragChunks);
+          fragChunks = [];
+          handleCompleteMessage(fragOpcode, complete);
+        }
+      }
+    };
+
+    socket.on('data', (chunk) => {
+      recvBuf = recvBuf.length === 0 ? chunk : Buffer.concat([recvBuf, chunk]);
+      parseBufferedFrames();
+    });
+    socket.on('error', () => {});
+    if (recvBuf.length > 0) parseBufferedFrames();
+  });
+}
+
+attachNativeStreamUpgrade(server);
+
 initStore().then(() => {
   server.listen(PORT, '0.0.0.0', () => {
     const localIp = getLocalIp();
@@ -3080,6 +3262,7 @@ initStore().then(() => {
           });
           httpsServer.listen(HTTPS_PORT, '0.0.0.0', () => {
             io.attach(httpsServer);
+            attachNativeStreamUpgrade(httpsServer);
             console.log(`🔒 HTTPS Secure Portal running on:`);
             console.log(`   • Secure Web/PC:  https://${localIp}:${HTTPS_PORT}/pc/`);
             console.log(`   • Secure Local:   https://localhost:${HTTPS_PORT}/pc/`);
