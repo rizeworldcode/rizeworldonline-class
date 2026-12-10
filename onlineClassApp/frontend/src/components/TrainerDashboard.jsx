@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { io } from 'socket.io-client';
 import { getInitialApiBase, resolveWorkingApiBase } from '../apiConfig.js';
+import { triggerTrainerAlert } from '../utils/trainerAlerts.js';
 import {
   FiVideo,
   FiRadio,
@@ -716,22 +717,58 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
   const [apiBase, setApiBase] = useState(getInitialApiBase());
   const [pendingJoinRequests, setPendingJoinRequests] = useState([]);
   const [questionBanner, setQuestionBanner] = useState(null);
+  const [joinBanner, setJoinBanner] = useState(null);
   const questionBannerTimerRef = useRef(null);
+  const joinBannerTimerRef = useRef(null);
+  const seenJoinIdsRef = useRef(new Set());
+  const seenQuestionIdsRef = useRef(new Set());
   const socketRef = useRef(null);
 
   const showQuestionBanner = (msg) => {
     if (!msg || !msg.text) return;
+    if (msg.id && seenQuestionIdsRef.current.has(msg.id)) return;
+    if (msg.id) seenQuestionIdsRef.current.add(msg.id);
     if (questionBannerTimerRef.current) clearTimeout(questionBannerTimerRef.current);
+    const senderName = msg.sender || msg.studentName || 'Student';
     setQuestionBanner({
       id: msg.id || `q-${Date.now()}`,
-      sender: msg.sender || msg.studentName || 'Student',
+      sender: senderName,
       studentId: msg.studentId,
       text: msg.text,
       timestamp: msg.timestamp || 'Just now',
     });
+    triggerTrainerAlert('qa', senderName, msg.text);
     questionBannerTimerRef.current = setTimeout(() => {
       setQuestionBanner(null);
-    }, 2800);
+    }, 4000);
+  };
+
+  const syncJoinRequestsWithAlert = (requests) => {
+    if (!Array.isArray(requests)) return;
+    setPendingJoinRequests(requests);
+    const currentKeys = new Set();
+    let newestReq = null;
+    requests.forEach((r) => {
+      const key = String(r?.instituteId || r?.studentId || '').trim().toUpperCase();
+      if (!key) return;
+      currentKeys.add(key);
+      if (!seenJoinIdsRef.current.has(key)) {
+        seenJoinIdsRef.current.add(key);
+        newestReq = r;
+      }
+    });
+    Array.from(seenJoinIdsRef.current).forEach((k) => {
+      if (!currentKeys.has(k)) seenJoinIdsRef.current.delete(k);
+    });
+    if (newestReq) {
+      const sName = newestReq.name || newestReq.instituteId || 'Student';
+      if (joinBannerTimerRef.current) clearTimeout(joinBannerTimerRef.current);
+      setJoinBanner(newestReq);
+      triggerTrainerAlert('join', sName, 'Wants to join the live class');
+      joinBannerTimerRef.current = setTimeout(() => {
+        setJoinBanner(null);
+      }, 4500);
+    }
   };
 
   useEffect(() => {
@@ -780,7 +817,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
 
     socket.on('join_requests_updated', (requests) => {
       if (Array.isArray(requests)) {
-        setPendingJoinRequests(requests);
+        syncJoinRequestsWithAlert(requests);
       }
     });
 
@@ -830,7 +867,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
         if (res.ok) {
           const data = await res.json();
           if (data.success && Array.isArray(data.pendingRequests)) {
-            setPendingJoinRequests(data.pendingRequests);
+            syncJoinRequestsWithAlert(data.pendingRequests);
           }
         }
       } catch (err) { }
@@ -857,6 +894,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
     return () => {
       clearInterval(interval);
       if (questionBannerTimerRef.current) clearTimeout(questionBannerTimerRef.current);
+      if (joinBannerTimerRef.current) clearTimeout(joinBannerTimerRef.current);
       socket.disconnect();
     };
   }, [apiBase, user]);
@@ -1153,6 +1191,39 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
             <p className="text-xs text-slate-100 truncate mt-0.5">{questionBanner.text}</p>
           </div>
           <span className="text-[11px] font-bold text-[#A8C7FA] shrink-0">Open</span>
+        </div>
+      )}
+
+      {/* Floating Student Join-Request Alert Banner (Shown across ALL Trainer Dashboard Screens) */}
+      {joinBanner && (
+        <div
+          onClick={() => setJoinBanner(null)}
+          className="fixed top-3 left-1/2 -translate-x-1/2 z-[71] w-[calc(100%-24px)] max-w-md bg-slate-900/95 backdrop-blur-md text-white rounded-2xl px-3.5 py-2.5 shadow-2xl border border-blue-400/50 flex items-center gap-3 cursor-pointer"
+          style={{ marginTop: questionBanner ? '64px' : '0px' }}
+        >
+          <div className="w-9 h-9 rounded-full bg-blue-600 text-white font-black text-sm flex items-center justify-center shrink-0">
+            {(joinBanner.name || 'S').slice(0, 1).toUpperCase()}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-extrabold text-blue-300 truncate">{joinBanner.name || 'Student'}</span>
+              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-blue-400/15 text-blue-200 shrink-0">
+                Join Request
+              </span>
+            </div>
+            <p className="text-xs text-slate-100 truncate mt-0.5">Wants to join Live Class</p>
+          </div>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setJoinBanner(null);
+              handleAdmitStudent(joinBanner, true);
+            }}
+            className="px-3 py-1.5 rounded-full bg-emerald-500 hover:bg-emerald-600 text-white text-[11px] font-bold shrink-0 cursor-pointer"
+          >
+            Admit
+          </button>
         </div>
       )}
 

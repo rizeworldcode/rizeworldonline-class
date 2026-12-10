@@ -150,6 +150,9 @@ export default function TrainerMeetStudio({
   onSendReaction,
   incomingQuestionToast,
   onDismissQuestionToast,
+  incomingJoinToast,
+  onDismissJoinToast,
+  onAdmitJoinToast,
   unreadQaCount = 0,
   onClearUnreadQa,
   initialOpenQa = false,
@@ -368,6 +371,46 @@ export default function TrainerMeetStudio({
     );
   };
 
+  const renderJoinToastBanner = () => {
+    if (!incomingJoinToast) return null;
+    return (
+      <div
+        onClick={() => {
+          setStudioMode('meet');
+          openPeopleDrawer('people');
+          if (onDismissJoinToast) onDismissJoinToast();
+        }}
+        className="fixed top-3 left-1/2 -translate-x-1/2 z-[71] w-[calc(100%-24px)] max-w-md bg-[#202124]/95 backdrop-blur-md text-white rounded-2xl px-3.5 py-2.5 shadow-2xl border border-blue-400/50 flex items-center gap-3 cursor-pointer"
+        style={{ marginTop: incomingQuestionToast ? '64px' : '0px' }}
+      >
+        <div className="w-9 h-9 rounded-full bg-blue-600 text-white font-black text-sm flex items-center justify-center shrink-0">
+          {(incomingJoinToast.name || 'S').slice(0, 1).toUpperCase()}
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-extrabold text-blue-300 truncate">{incomingJoinToast.name}</span>
+            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-blue-400/15 text-blue-200 shrink-0">
+              Join Request
+            </span>
+          </div>
+          <p className="text-xs text-slate-200 truncate mt-0.5">Wants to join your live class</p>
+        </div>
+        {onAdmitJoinToast && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onAdmitJoinToast(incomingJoinToast);
+            }}
+            className="px-3 py-1.5 rounded-full bg-emerald-500 hover:bg-emerald-600 text-white text-[11px] font-bold shrink-0 cursor-pointer"
+          >
+            Admit
+          </button>
+        )}
+      </div>
+    );
+  };
+
   const enterAnnotationStudio = () => {
     setShowMoreMenu(false);
     setDrawerOpen(false);
@@ -473,6 +516,7 @@ export default function TrainerMeetStudio({
         style={{ fontFamily: "'Poppins', 'Plus Jakarta Sans', sans-serif" }}
       >
         {renderQuestionToastBanner()}
+        {renderJoinToastBanner()}
         <input
           ref={slideImageInputRef}
           type="file"
@@ -773,6 +817,7 @@ export default function TrainerMeetStudio({
       style={{ fontFamily: "'Poppins', 'Plus Jakarta Sans', sans-serif" }}
     >
       {renderQuestionToastBanner()}
+      {renderJoinToastBanner()}
       <input
         ref={slideImageInputRef}
         type="file"

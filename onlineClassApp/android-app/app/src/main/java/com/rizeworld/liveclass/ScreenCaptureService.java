@@ -24,12 +24,17 @@ import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.AudioPlaybackCaptureConfiguration;
 import android.media.AudioRecord;
 import android.media.Image;
 import android.media.ImageReader;
+import android.media.Ringtone;
+import android.media.RingtoneManager;
+import android.media.ToneGenerator;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -38,6 +43,7 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.os.Process;
 import android.provider.Settings;
+import android.text.TextUtils;
 import android.util.Base64;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
@@ -78,6 +84,7 @@ import javax.net.ssl.SSLSocketFactory;
 public class ScreenCaptureService extends Service {
     public static final String ACTION_START = "com.rizeworld.liveclass.ACTION_START_CAPTURE";
     public static final String ACTION_STOP = "com.rizeworld.liveclass.ACTION_STOP_CAPTURE";
+    public static final String ACTION_SHOW_ALERT = "com.rizeworld.liveclass.ACTION_SHOW_ALERT";
     private static final String CHANNEL_ID = "rizeworld_screen_share_channel";
     private static final int NOTIFICATION_ID = 2026;
 
@@ -95,9 +102,16 @@ public class ScreenCaptureService extends Service {
     private ExecutorService networkExecutor;
     private WindowManager windowManager;
 
-    // Floating Overlay Views for System-Wide Pen Marking Across All Apps
+    // Floating Overlay Views for System-Wide Pen Marking & Screen-Share Alerts
     private FullScreenDrawingView drawingOverlayView;
     private LinearLayout floatingToolbarLayout;
+    private LinearLayout floatingAlertLayout;
+    private final Runnable dismissAlertRunnable = new Runnable() {
+        @Override
+        public void run() {
+            removeFloatingAlertOverlay();
+        }
+    };
     private WindowManager.LayoutParams drawingParams;
     private WindowManager.LayoutParams toolbarParams;
     private boolean isMarkModeEnabled = false;
@@ -598,6 +612,14 @@ public class ScreenCaptureService extends Service {
             return START_NOT_STICKY;
         }
 
+        if (ACTION_SHOW_ALERT.equals(action)) {
+            final String alertType = intent.getStringExtra("alertType");
+            final String studentName = intent.getStringExtra("studentName");
+            final String messageText = intent.getStringExtra("messageText");
+            showTrainerOverlayAlert(alertType, studentName, messageText);
+            return START_STICKY;
+        }
+
         if (ACTION_START.equals(action)) {
             int resultCode = intent.getIntExtra("resultCode", Activity.RESULT_CANCELED);
             Intent resultData = extractResultData(intent);
@@ -912,7 +934,165 @@ public class ScreenCaptureService extends Service {
         }
     }
 
+    private void playNativeNotificationSound(final String alertType) {
+        try {
+            Uri uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+            if (uri != null) {
+                Ringtone ringtone = RingtoneManager.getRingtone(getApplicationContext(), uri);
+                if (ringtone != null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        ringtone.setAudioAttributes(new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build());
+                    }
+                    ringtone.play();
+                    return;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            int tone = "join".equals(alertType) ? ToneGenerator.TONE_PROP_ACK : ToneGenerator.TONE_PROP_BEEP2;
+            ToneGenerator tg = new ToneGenerator(AudioManager.STREAM_NOTIFICATION, 90);
+            tg.startTone(tone, 260);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void removeFloatingAlertOverlay() {
+        if (mainHandler != null) {
+            mainHandler.removeCallbacks(dismissAlertRunnable);
+        }
+        if (windowManager != null && floatingAlertLayout != null) {
+            try {
+                windowManager.removeView(floatingAlertLayout);
+            } catch (Exception ignored) {
+            }
+            floatingAlertLayout = null;
+        }
+    }
+
+    private void showTrainerOverlayAlert(final String rawType, final String rawName, final String rawMsg) {
+        final String alertType = "join".equalsIgnoreCase(rawType) ? "join" : "qa";
+        final String studentName = (rawName != null && !rawName.trim().isEmpty()) ? rawName.trim() : "Student";
+        final String msgText = (rawMsg != null && !rawMsg.trim().isEmpty())
+                ? rawMsg.trim()
+                : ("join".equals(alertType) ? "Wants to join the live class" : "Sent a message");
+
+        playNativeNotificationSound(alertType);
+
+        if (mainHandler == null) return;
+        mainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                removeFloatingAlertOverlay();
+                if (windowManager == null) return;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(ScreenCaptureService.this)) {
+                    return;
+                }
+                try {
+                    boolean isJoin = "join".equals(alertType);
+                    LinearLayout card = new LinearLayout(ScreenCaptureService.this);
+                    card.setOrientation(LinearLayout.HORIZONTAL);
+                    card.setGravity(Gravity.CENTER_VERTICAL);
+                    card.setPadding(dpToPx(14), dpToPx(10), dpToPx(14), dpToPx(10));
+
+                    GradientDrawable cardBg = new GradientDrawable();
+                    cardBg.setColor(Color.parseColor("#F21E293B"));
+                    cardBg.setCornerRadius(dpToPx(16));
+                    cardBg.setStroke(dpToPx(1), Color.parseColor(isJoin ? "#60A5FA" : "#FBBF24"));
+                    card.setBackground(cardBg);
+
+                    TextView avatar = new TextView(ScreenCaptureService.this);
+                    avatar.setText(studentName.substring(0, 1).toUpperCase());
+                    avatar.setTextColor(Color.WHITE);
+                    avatar.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                    avatar.setTypeface(null, Typeface.BOLD);
+                    avatar.setGravity(Gravity.CENTER);
+                    GradientDrawable avBg = new GradientDrawable();
+                    avBg.setShape(GradientDrawable.OVAL);
+                    avBg.setColor(Color.parseColor(isJoin ? "#2563EB" : "#D97706"));
+                    avatar.setBackground(avBg);
+                    LinearLayout.LayoutParams avLp = new LinearLayout.LayoutParams(dpToPx(34), dpToPx(34));
+                    avLp.rightMargin = dpToPx(10);
+                    card.addView(avatar, avLp);
+
+                    LinearLayout textCol = new LinearLayout(ScreenCaptureService.this);
+                    textCol.setOrientation(LinearLayout.VERTICAL);
+
+                    TextView tvTitle = new TextView(ScreenCaptureService.this);
+                    tvTitle.setText(studentName + (isJoin ? "  •  Join Request" : "  •  Ask Trainer"));
+                    tvTitle.setTextColor(Color.parseColor(isJoin ? "#93C5FD" : "#FCD34D"));
+                    tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                    tvTitle.setTypeface(null, Typeface.BOLD);
+                    tvTitle.setSingleLine(true);
+                    tvTitle.setEllipsize(TextUtils.TruncateAt.END);
+                    textCol.addView(tvTitle);
+
+                    TextView tvBody = new TextView(ScreenCaptureService.this);
+                    tvBody.setText(msgText);
+                    tvBody.setTextColor(Color.WHITE);
+                    tvBody.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                    tvBody.setMaxLines(2);
+                    tvBody.setEllipsize(TextUtils.TruncateAt.END);
+                    textCol.addView(tvBody);
+
+                    LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(
+                            0,
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            1f);
+                    colLp.rightMargin = dpToPx(8);
+                    card.addView(textCol, colLp);
+
+                    TextView btnOpen = new TextView(ScreenCaptureService.this);
+                    btnOpen.setText("Open");
+                    btnOpen.setTextColor(Color.parseColor("#0F172A"));
+                    btnOpen.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                    btnOpen.setTypeface(null, Typeface.BOLD);
+                    btnOpen.setPadding(dpToPx(10), dpToPx(5), dpToPx(10), dpToPx(5));
+                    GradientDrawable openBg = new GradientDrawable();
+                    openBg.setColor(Color.parseColor(isJoin ? "#93C5FD" : "#FCD34D"));
+                    openBg.setCornerRadius(dpToPx(12));
+                    btnOpen.setBackground(openBg);
+                    card.addView(btnOpen);
+
+                    card.setOnClickListener(new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            removeFloatingAlertOverlay();
+                            try {
+                                Intent openApp = new Intent(ScreenCaptureService.this, MainActivity.class);
+                                openApp.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                                startActivity(openApp);
+                            } catch (Exception ignored) {
+                            }
+                        }
+                    });
+
+                    DisplayMetrics dm = getResources().getDisplayMetrics();
+                    int cardWidth = Math.min(dpToPx(380), (int) (dm.widthPixels * 0.92f));
+                    WindowManager.LayoutParams alertParams = new WindowManager.LayoutParams(
+                            cardWidth,
+                            WindowManager.LayoutParams.WRAP_CONTENT,
+                            getOverlayWindowType(),
+                            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                            PixelFormat.TRANSLUCENT);
+                    alertParams.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+                    alertParams.y = dpToPx(28);
+
+                    floatingAlertLayout = card;
+                    windowManager.addView(floatingAlertLayout, alertParams);
+                    mainHandler.postDelayed(dismissAlertRunnable, 4500L);
+                } catch (Exception ignored) {
+                    floatingAlertLayout = null;
+                }
+            }
+        });
+    }
+
     private void removeFloatingPenOverlay() {
+        removeFloatingAlertOverlay();
         isMarkModeEnabled = false;
         if (windowManager != null) {
             if (drawingOverlayView != null) {

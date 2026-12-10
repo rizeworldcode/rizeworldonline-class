@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { io } from 'socket.io-client';
 import { getInitialApiBase, resolveWorkingApiBase } from '../apiConfig.js';
 import { createPcmJitterPlayer } from '../utils/pcmJitterPlayer.js';
+import { triggerTrainerAlert, ensureBrowserNotificationPermission } from '../utils/trainerAlerts.js';
 import TrainerMeetStudio from './TrainerMeetStudio.jsx';
 import StudentMeetView from './StudentMeetView.jsx';
 import {
@@ -589,10 +590,13 @@ export default function LiveClassRoom({ user, session, onLeave }) {
   const [trainerReplyInput, setTrainerReplyInput] = useState('');
   const [incomingQuestionToast, setIncomingQuestionToast] = useState(null);
   const [unreadQaCount, setUnreadQaCount] = useState(0);
+  const [incomingJoinToast, setIncomingJoinToast] = useState(null);
   const [incomingReplyToast, setIncomingReplyToast] = useState(null);
   const questionToastTimerRef = useRef(null);
+  const joinToastTimerRef = useRef(null);
   const replyToastTimerRef = useRef(null);
   const seenQuestionIdsRef = useRef(new Set());
+  const seenJoinIdsRef = useRef(new Set());
   const seenReplyIdsRef = useRef(new Set());
 
   const triggerQuestionToast = useCallback((msg) => {
@@ -607,7 +611,24 @@ export default function LiveClassRoom({ user, session, onLeave }) {
     });
     questionToastTimerRef.current = setTimeout(() => {
       setIncomingQuestionToast(null);
-    }, 2800);
+    }, 4000);
+  }, []);
+
+  const triggerJoinToast = useCallback((req) => {
+    if (!req) return;
+    const sId = req.instituteId || req.studentId || '';
+    const sName = req.name || sId || 'Student';
+    if (joinToastTimerRef.current) clearTimeout(joinToastTimerRef.current);
+    setIncomingJoinToast({
+      instituteId: sId,
+      studentId: sId,
+      name: sName,
+      roomId: req.roomId || req.sessionId,
+      batch: req.batch || 'Live Class',
+    });
+    joinToastTimerRef.current = setTimeout(() => {
+      setIncomingJoinToast(null);
+    }, 4500);
   }, []);
 
   const triggerReplyToast = useCallback((msg) => {
@@ -1461,6 +1482,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         seenQuestionIdsRef.current.add(msg.id);
         setUnreadQaCount((c) => c + 1);
         triggerQuestionToast(msg);
+        triggerTrainerAlert('qa', msg.sender || msg.studentName || 'Student', msg.text);
       }
     });
 
@@ -1489,6 +1511,30 @@ export default function LiveClassRoom({ user, session, onLeave }) {
     socket.on('join_requests_updated', (requests) => {
       if (Array.isArray(requests)) {
         setPendingJoinRequests(requests);
+        if (isTrainer) {
+          const currentKeys = new Set();
+          let newestReq = null;
+          requests.forEach((r) => {
+            const key = String(r?.instituteId || r?.studentId || '').trim().toUpperCase();
+            if (!key) return;
+            currentKeys.add(key);
+            if (!seenJoinIdsRef.current.has(key)) {
+              seenJoinIdsRef.current.add(key);
+              newestReq = r;
+            }
+          });
+          Array.from(seenJoinIdsRef.current).forEach((k) => {
+            if (!currentKeys.has(k)) seenJoinIdsRef.current.delete(k);
+          });
+          if (newestReq) {
+            triggerJoinToast(newestReq);
+            triggerTrainerAlert(
+              'join',
+              newestReq.name || newestReq.instituteId || 'Student',
+              'Wants to join the live class'
+            );
+          }
+        }
       }
     });
 
@@ -3249,6 +3295,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
 
     // 2. Desktop / Web Browser: Use navigator.mediaDevices.getDisplayMedia with mounted DOM <video>
     if (navigator.mediaDevices?.getDisplayMedia) {
+      ensureBrowserNotificationPermission();
       try {
         const stream = await navigator.mediaDevices.getDisplayMedia({
           video: { cursor: 'always' },
@@ -3669,6 +3716,12 @@ export default function LiveClassRoom({ user, session, onLeave }) {
           onSendReaction={handleSendReaction}
           incomingQuestionToast={incomingQuestionToast}
           onDismissQuestionToast={() => setIncomingQuestionToast(null)}
+          incomingJoinToast={incomingJoinToast}
+          onDismissJoinToast={() => setIncomingJoinToast(null)}
+          onAdmitJoinToast={(req) => {
+            setIncomingJoinToast(null);
+            handleTrainerRespondJoin(req, true);
+          }}
           unreadQaCount={unreadQaCount}
           onClearUnreadQa={() => setUnreadQaCount(0)}
           initialOpenQa={Boolean(session?.openQaTab)}

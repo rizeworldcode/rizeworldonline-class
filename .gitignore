@@ -24,6 +24,7 @@ release.keystore
 *.iml
 .project
 .classpath
+.settings/
 
 # OS junk files (macOS AppleDouble & Windows)
 __MACOSX/

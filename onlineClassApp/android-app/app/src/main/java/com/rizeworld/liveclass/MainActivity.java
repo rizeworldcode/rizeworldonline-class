@@ -467,10 +467,31 @@ public class MainActivity extends Activity {
         public boolean isSystemScreenSharing() {
             return ScreenCaptureService.isRunning;
         }
+
+        @JavascriptInterface
+        public void notifyTrainerScreenAlert(final String alertType, final String studentName, final String messageText) {
+            if (activity == null || !ScreenCaptureService.isRunning) {
+                return;
+            }
+            if (activity.mainHandler == null) return;
+            activity.mainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Intent alertIntent = new Intent(activity, ScreenCaptureService.class);
+                        alertIntent.setAction(ScreenCaptureService.ACTION_SHOW_ALERT);
+                        alertIntent.putExtra("alertType", alertType != null ? alertType : "qa");
+                        alertIntent.putExtra("studentName", studentName != null ? studentName : "Student");
+                        alertIntent.putExtra("messageText", messageText != null ? messageText : "");
+                        activity.startService(alertIntent);
+                    } catch (Exception ignored) {
+                    }
+                }
+            });
+        }
     }
 
     @Override
-    @SuppressWarnings("deprecation")
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
 
