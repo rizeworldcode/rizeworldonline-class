@@ -2176,6 +2176,34 @@ function stopScreenShareInRoom(sessionId) {
   }
 }
 
+const activeVoiceUsersByRoom = new Map(); // roomId -> Map<peerKey, count>
+
+function markVoiceUserActive(roomId, peerKey, delta) {
+  if (!roomId || !peerKey) return;
+  let roomMap = activeVoiceUsersByRoom.get(roomId);
+  if (delta > 0) {
+    if (!roomMap) {
+      roomMap = new Map();
+      activeVoiceUsersByRoom.set(roomId, roomMap);
+    }
+    roomMap.set(peerKey, (roomMap.get(peerKey) || 0) + delta);
+  } else if (roomMap) {
+    const next = (roomMap.get(peerKey) || 0) + delta;
+    if (next <= 0) {
+      roomMap.delete(peerKey);
+      if (roomMap.size === 0) activeVoiceUsersByRoom.delete(roomId);
+    } else {
+      roomMap.set(peerKey, next);
+    }
+  }
+}
+
+function isVoiceUserActive(roomId, peerKey) {
+  if (!roomId || !peerKey) return false;
+  const roomMap = activeVoiceUsersByRoom.get(roomId);
+  return !!(roomMap && (roomMap.get(peerKey) || 0) > 0);
+}
+
 function emitInternalMediaPcmToRoom(sessionId, pcmBuf, sampleRate = 24000, seq = 0, senderId = 'RW-MEDIA-AUDIO') {
   const sUpper = String(senderId || '').trim().toUpperCase();
   const isMediaRelay = sUpper === 'RW-MEDIA-AUDIO' || sUpper === 'RW-SYSTEM-AUDIO';
@@ -2183,10 +2211,17 @@ function emitInternalMediaPcmToRoom(sessionId, pcmBuf, sampleRate = 24000, seq =
   const targetMainRoom = isMediaRelay ? `${sessionId}_students` : sessionId;
   const payload = { pcm: pcmBuf, sr: Number(sampleRate) || 24000, seq: Number(seq) || 0, senderId };
   voiceNs.to(targetVoiceRoom).emit('pcm_audio', payload);
-  // Only fall back to main socket if no /voice clients are connected in this room (prevents duplicate bandwidth on main socket)
-  const voiceRoomSize = voiceNs.adapter?.rooms?.get(targetVoiceRoom)?.size || 0;
-  if (voiceRoomSize === 0) {
-    io.to(targetMainRoom).emit('pcm_audio', payload);
+  // Fall back per-socket for any main-socket student whose /voice namespace is disconnected/unavailable
+  const mainRoomSids = io.sockets?.adapter?.rooms?.get(targetMainRoom);
+  if (mainRoomSids && mainRoomSids.size > 0) {
+    for (const sid of mainRoomSids) {
+      const clientSock = io.sockets.sockets.get(sid);
+      if (!clientSock) continue;
+      const pk = normId(clientSock.user && clientSock.user.instituteId);
+      if (!pk || !isVoiceUserActive(sessionId, pk)) {
+        clientSock.emit('pcm_audio', payload);
+      }
+    }
   }
 }
 
@@ -3051,14 +3086,29 @@ io.on('connection', (socket) => {
 voiceNs.on('connection', (vSocket) => {
   vSocket.on('join_voice', ({ roomId, instituteId, role } = {}) => {
     const rId = roomId || 'SES-LIVE-101';
+    const nextPeerKey = normId(instituteId);
+    if (vSocket.roomId && vSocket.peerKey) {
+      markVoiceUserActive(vSocket.roomId, vSocket.peerKey, -1);
+    }
     vSocket.join(rId);
     vSocket.roomId = rId;
     vSocket.instituteId = instituteId || '';
+    vSocket.peerKey = nextPeerKey;
+    if (nextPeerKey) {
+      markVoiceUserActive(rId, nextPeerKey, 1);
+    }
     const isTrainerVoice =
       (role && String(role).toLowerCase() === 'trainer') ||
       (instituteId && String(instituteId).toUpperCase().startsWith('RW-TRN'));
     if (!isTrainerVoice) {
       vSocket.join(`${rId}_students`);
+    }
+  });
+
+  vSocket.on('disconnect', () => {
+    if (vSocket.roomId && vSocket.peerKey) {
+      markVoiceUserActive(vSocket.roomId, vSocket.peerKey, -1);
+      vSocket.peerKey = '';
     }
   });
 
@@ -3118,6 +3168,60 @@ function sendWsControlFrame(socket, opcode, payload = Buffer.alloc(0)) {
   } catch (e) {}
 }
 
+const IMA_INDEX_TABLE = [
+  -1, -1, -1, -1, 2, 4, 6, 8,
+  -1, -1, -1, -1, 2, 4, 6, 8,
+];
+
+const IMA_STEP_TABLE = [
+  7, 8, 9, 10, 11, 12, 13, 14, 16, 17,
+  19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+  50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
+  130, 143, 157, 173, 190, 209, 230, 253, 279, 307,
+  337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
+  876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
+  2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358,
+  5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
+  15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+];
+
+function decodeImaAdpcmToPcm(adpcmBuf) {
+  if (!adpcmBuf || adpcmBuf.length < 4) return null;
+  let predictor = adpcmBuf.readInt16LE(0);
+  let stepIndex = Math.max(0, Math.min(88, adpcmBuf[2]));
+  const oddRemaining = adpcmBuf[3] & 1;
+  const packedBytes = adpcmBuf.length - 4;
+  const totalSamples = packedBytes === 0 ? 1 : 1 + packedBytes * 2 - oddRemaining;
+  const pcm = Buffer.allocUnsafe(totalSamples * 2);
+  pcm.writeInt16LE(predictor, 0);
+
+  let sampleIdx = 1;
+  const stepNibble = (nibble) => {
+    const step = IMA_STEP_TABLE[stepIndex];
+    let delta = step >> 3;
+    if (nibble & 4) delta += step;
+    if (nibble & 2) delta += step >> 1;
+    if (nibble & 1) delta += step >> 2;
+    predictor = nibble & 8 ? predictor - delta : predictor + delta;
+    if (predictor > 32767) predictor = 32767;
+    else if (predictor < -32768) predictor = -32768;
+    stepIndex += IMA_INDEX_TABLE[nibble];
+    if (stepIndex < 0) stepIndex = 0;
+    else if (stepIndex > 88) stepIndex = 88;
+    pcm.writeInt16LE(predictor, sampleIdx * 2);
+    sampleIdx += 1;
+  };
+
+  for (let b = 4; b < adpcmBuf.length && sampleIdx < totalSamples; b += 1) {
+    const byteVal = adpcmBuf[b];
+    stepNibble(byteVal & 0x0f);
+    if (sampleIdx < totalSamples) {
+      stepNibble((byteVal >> 4) & 0x0f);
+    }
+  }
+  return pcm;
+}
+
 function attachNativeStreamUpgrade(targetServer) {
   if (!targetServer || targetServer.__rzNativeStreamAttached) return;
   targetServer.__rzNativeStreamAttached = true;
@@ -3143,6 +3247,7 @@ function attachNativeStreamUpgrade(targetServer) {
         'Upgrade: websocket\r\n' +
         'Connection: Upgrade\r\n' +
         `Sec-WebSocket-Accept: ${acceptKey}\r\n` +
+        'X-Rize-Caps: adpcm\r\n' +
         '\r\n'
     );
 
@@ -3180,6 +3285,13 @@ function attachNativeStreamUpgrade(targetServer) {
         const sr = msgBuf.readUInt32BE(5) || 24000;
         const pcmBuf = Buffer.from(msgBuf.subarray(9));
         emitInternalMediaPcmToRoom(roomId, pcmBuf, sr, seq, 'RW-MEDIA-AUDIO');
+      } else if (msgType === 0x04 && msgBuf.length > 13) {
+        const seq = msgBuf.readUInt32BE(1);
+        const sr = msgBuf.readUInt32BE(5) || 24000;
+        const pcmBuf = decodeImaAdpcmToPcm(msgBuf.subarray(9));
+        if (pcmBuf) {
+          emitInternalMediaPcmToRoom(roomId, pcmBuf, sr, seq, 'RW-MEDIA-AUDIO');
+        }
       } else if (msgType === 0x03) {
         stopScreenShareInRoom(roomId);
       }

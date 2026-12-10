@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { io } from 'socket.io-client';
 import { getInitialApiBase, resolveWorkingApiBase } from '../apiConfig.js';
+import { createPcmJitterPlayer } from '../utils/pcmJitterPlayer.js';
 import TrainerMeetStudio from './TrainerMeetStudio.jsx';
 import StudentMeetView from './StudentMeetView.jsx';
 import {
@@ -562,6 +563,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
   const micGainRef = useRef(null);
   const mediaRecorderRef = useRef(null);
   const playbackCtxRef = useRef(null);
+  const playbackWorkletRef = useRef(null);
   const nextAudioTimeBySenderRef = useRef(new Map());
   const lastAudioSeqBySenderRef = useRef(new Map());
   const lastScreenSeqRef = useRef(0);
@@ -661,16 +663,54 @@ export default function LiveClassRoom({ user, session, onLeave }) {
   const lastTapTimeRef = useRef(0);
   const trainerCanvasDimsRef = useRef({ w: 0, h: 0 });
 
-  // Ultra-low-latency Web Audio PCM playback with sequence ordering, adaptive media pre-buffer & click-free restart
+  // Dedicated AudioWorklet jitter-buffer PCM playback with sequence ordering & click-free BufferSource fallback
   const playPcmChunk = useCallback((pcmData, sampleRate = 16000, senderKey = 'DEFAULT', seq = 0) => {
     if (!pcmData) return;
     try {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return;
+
+      const scheduleBufferFallback = (fbInt16, fbSr, fbKey, fbIsMedia) => {
+        const ctx = playbackCtxRef.current;
+        if (!ctx || ctx.state === 'closed' || !fbInt16?.length) return;
+        const now = ctx.currentTime;
+        const maxAheadSec = fbIsMedia ? 0.95 : 0.5;
+
+        let scheduledAt = nextAudioTimeBySenderRef.current.get(fbKey) || 0;
+        const slipSec = now - scheduledAt;
+        const isGapRestart = scheduledAt <= 0 || slipSec > 0;
+        if (isGapRestart) {
+          const isLongSilence = scheduledAt <= 0 || slipSec > 1.2;
+          const leadSec = fbIsMedia ? (isLongSilence ? 0.16 : 0.10) : (isLongSilence ? 0.07 : 0.05);
+          scheduledAt = now + leadSec;
+        } else if (scheduledAt - now > maxAheadSec) {
+          return;
+        }
+
+        const audioBuffer = ctx.createBuffer(1, fbInt16.length, fbSr);
+        const floatChannel = audioBuffer.getChannelData(0);
+        const fadeSamples = isGapRestart ? Math.min(Math.round(fbSr * 0.004), Math.floor(fbInt16.length / 4)) : 0;
+        for (let i = 0; i < fbInt16.length; i += 1) {
+          const sample = fbInt16[i] / 32768;
+          floatChannel[i] = i < fadeSamples ? sample * (i / fadeSamples) : sample;
+        }
+
+        const src = ctx.createBufferSource();
+        src.buffer = audioBuffer;
+        src.connect(ctx.destination);
+        src.start(scheduledAt);
+        nextAudioTimeBySenderRef.current.set(fbKey, scheduledAt + audioBuffer.duration);
+      };
+
       if (!playbackCtxRef.current || playbackCtxRef.current.state === 'closed') {
+        if (playbackWorkletRef.current) {
+          playbackWorkletRef.current.dispose();
+          playbackWorkletRef.current = null;
+        }
         playbackCtxRef.current = new AudioCtx();
         nextAudioTimeBySenderRef.current.clear();
         lastAudioSeqBySenderRef.current.clear();
+        playbackWorkletRef.current = createPcmJitterPlayer(playbackCtxRef.current, scheduleBufferFallback);
       }
       const ctx = playbackCtxRef.current;
       if (ctx.state === 'suspended') {
@@ -712,36 +752,14 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       if (!int16.length) return;
 
       const sr = Number(sampleRate) || 16000;
-      const now = ctx.currentTime;
       const isMediaStream =
         sKey === 'RW-MEDIA-AUDIO' || sKey === 'RW-WEB-MEDIA-AUDIO' || sKey === 'RW-SYSTEM-AUDIO';
-      const maxAheadSec = isMediaStream ? 0.95 : 0.5;
 
-      let scheduledAt = nextAudioTimeBySenderRef.current.get(sKey) || 0;
-      const slipSec = now - scheduledAt;
-      const isGapRestart = scheduledAt <= 0 || slipSec > 0;
-      if (isGapRestart) {
-        // Only apply full pre-buffer after true silence (>1.2s); recover mid-stream network jitter in 20ms so words never chop
-        const isLongSilence = scheduledAt <= 0 || slipSec > 1.2;
-        const leadSec = isMediaStream ? (isLongSilence ? 0.16 : 0.02) : (isLongSilence ? 0.07 : 0.02);
-        scheduledAt = now + leadSec;
-      } else if (scheduledAt - now > maxAheadSec) {
+      if (playbackWorkletRef.current && playbackWorkletRef.current.push(int16, sr, sKey, isMediaStream)) {
         return;
       }
 
-      const audioBuffer = ctx.createBuffer(1, int16.length, sr);
-      const floatChannel = audioBuffer.getChannelData(0);
-      const fadeSamples = isGapRestart ? Math.min(Math.round(sr * 0.003), Math.floor(int16.length / 4)) : 0;
-      for (let i = 0; i < int16.length; i += 1) {
-        const sample = int16[i] / 32768;
-        floatChannel[i] = i < fadeSamples ? sample * (i / fadeSamples) : sample;
-      }
-
-      const src = ctx.createBufferSource();
-      src.buffer = audioBuffer;
-      src.connect(ctx.destination);
-      src.start(scheduledAt);
-      nextAudioTimeBySenderRef.current.set(sKey, scheduledAt + audioBuffer.duration);
+      scheduleBufferFallback(int16, sr, sKey, isMediaStream);
     } catch (e) { }
   }, []);
 
@@ -3566,6 +3584,16 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       }
       if (micStreamRef.current) {
         micStreamRef.current.getTracks().forEach((t) => t.stop());
+      }
+      if (playbackWorkletRef.current) {
+        playbackWorkletRef.current.dispose();
+        playbackWorkletRef.current = null;
+      }
+      if (playbackCtxRef.current && playbackCtxRef.current.state !== 'closed') {
+        try {
+          playbackCtxRef.current.close();
+        } catch (e) {}
+        playbackCtxRef.current = null;
       }
       if (window.AndroidNative?.stopSystemScreenShare) {
         window.AndroidNative.stopSystemScreenShare();

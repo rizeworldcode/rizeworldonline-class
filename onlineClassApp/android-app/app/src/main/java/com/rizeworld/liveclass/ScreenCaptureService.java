@@ -55,6 +55,7 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URL;
 import java.net.URLEncoder;
@@ -119,10 +120,11 @@ public class ScreenCaptureService extends Service {
     private Canvas reusableCropCanvas = null;
     private final ByteArrayOutputStream frameBaos = new ByteArrayOutputStream(32768);
 
-    // Dual Persistent Binary WebSockets (/native-stream) so large JPEG frames NEVER block 24kHz audio
+    // Dual Persistent Binary WebSockets (/native-stream) so large JPEG frames NEVER
+    // block 24kHz audio
     private final SecureRandom wsRandom = new SecureRandom();
     private final WsChannel screenWs = new WsChannel("screen", 32768);
-    private final WsChannel audioWs = new WsChannel("audio", 16384);
+    private final WsChannel audioWs = new WsChannel("audio", 65536);
 
     private class WsChannel {
         final String channelName;
@@ -133,7 +135,10 @@ public class ScreenCaptureService extends Service {
         volatile OutputStream out = null;
         volatile boolean connected = false;
         volatile boolean connecting = false;
+        volatile boolean supportsAdpcm = false;
         volatile long lastAttemptAt = 0L;
+        volatile long disconnectedSinceAt = System.currentTimeMillis();
+        volatile long lastPongAt = 0L;
 
         WsChannel(String channelName, int sendBufferBytes) {
             this.channelName = channelName;
@@ -142,6 +147,10 @@ public class ScreenCaptureService extends Service {
 
         void close() {
             connected = false;
+            supportsAdpcm = false;
+            if (disconnectedSinceAt == 0L) {
+                disconnectedSinceAt = System.currentTimeMillis();
+            }
             Socket s = socket;
             socket = null;
             out = null;
@@ -154,13 +163,14 @@ public class ScreenCaptureService extends Service {
         }
 
         void connectAsync() {
-            if (!isRunning) return;
+            if (!isRunning)
+                return;
             long now = System.currentTimeMillis();
-            if (connected || connecting || (now - lastAttemptAt < 2500L)) {
+            if (connected || connecting || (now - lastAttemptAt < 1000L)) {
                 return;
             }
             synchronized (connectLock) {
-                if (connected || connecting || (System.currentTimeMillis() - lastAttemptAt < 2500L)) {
+                if (connected || connecting || (System.currentTimeMillis() - lastAttemptAt < 1000L)) {
                     return;
                 }
                 connecting = true;
@@ -176,7 +186,8 @@ public class ScreenCaptureService extends Service {
                         URI uri = new URI(targetBase);
                         boolean useTls = "https".equalsIgnoreCase(uri.getScheme());
                         String host = uri.getHost();
-                        if (host == null || host.isEmpty()) return;
+                        if (host == null || host.isEmpty())
+                            return;
                         int port = uri.getPort() > 0 ? uri.getPort() : (useTls ? 443 : 80);
                         String hostHeader = (uri.getPort() > 0 && port != 80 && port != 443)
                                 ? (host + ":" + port)
@@ -204,8 +215,10 @@ public class ScreenCaptureService extends Service {
                         String query = "channel=" + URLEncoder.encode(channelName, "UTF-8")
                                 + "&roomId=" + URLEncoder.encode(roomId != null ? roomId : "SES-LIVE-101", "UTF-8")
                                 + "&presenterId=" + URLEncoder.encode(presenterId != null ? presenterId : "", "UTF-8")
-                                + "&presenterName=" + URLEncoder.encode(presenterName != null ? presenterName : "", "UTF-8")
-                                + "&presenterRole=" + URLEncoder.encode(presenterRole != null ? presenterRole : "trainer", "UTF-8");
+                                + "&presenterName="
+                                + URLEncoder.encode(presenterName != null ? presenterName : "", "UTF-8")
+                                + "&presenterRole="
+                                + URLEncoder.encode(presenterRole != null ? presenterRole : "trainer", "UTF-8");
 
                         String req = "GET /native-stream?" + query + " HTTP/1.1\r\n"
                                 + "Host: " + hostHeader + "\r\n"
@@ -224,10 +237,14 @@ public class ScreenCaptureService extends Service {
                         int b;
                         while (hdrBuf.size() < 4096 && (b = in.read()) != -1) {
                             hdrBuf.write(b);
-                            if ((state == 0 && b == '\r') || (state == 2 && b == '\r')) state++;
-                            else if ((state == 1 && b == '\n') || (state == 3 && b == '\n')) state++;
-                            else state = (b == '\r') ? 1 : 0;
-                            if (state == 4) break;
+                            if ((state == 0 && b == '\r') || (state == 2 && b == '\r'))
+                                state++;
+                            else if ((state == 1 && b == '\n') || (state == 3 && b == '\n'))
+                                state++;
+                            else
+                                state = (b == '\r') ? 1 : 0;
+                            if (state == 4)
+                                break;
                         }
                         String statusResp = new String(hdrBuf.toByteArray(), StandardCharsets.US_ASCII);
                         if (!statusResp.startsWith("HTTP/1.1 101") && !statusResp.startsWith("HTTP/1.0 101")) {
@@ -235,11 +252,16 @@ public class ScreenCaptureService extends Service {
                             return;
                         }
 
-                        sock.setSoTimeout(0);
+                        String lowerHdrs = statusResp.toLowerCase();
+                        supportsAdpcm = lowerHdrs.contains("x-rize-caps:") && lowerHdrs.contains("adpcm");
+                        sock.setSoTimeout(18000);
                         socket = sock;
                         out = outStream;
                         connected = true;
-                        android.util.Log.i("RizeScreenShare", "Native WS (" + channelName + ") connected to " + hostHeader);
+                        disconnectedSinceAt = 0L;
+                        lastPongAt = System.currentTimeMillis();
+                        android.util.Log.i("RizeScreenShare", "Native WS (" + channelName + ", adpcm=" + supportsAdpcm
+                                + ") connected to " + hostHeader);
 
                         final InputStream wsIn = in;
                         final Socket activeSock = sock;
@@ -248,22 +270,36 @@ public class ScreenCaptureService extends Service {
                             public void run() {
                                 try {
                                     while (isRunning && connected && socket == activeSock) {
-                                        int h0 = wsIn.read();
-                                        if (h0 < 0) break;
+                                        int h0;
+                                        try {
+                                            h0 = wsIn.read();
+                                        } catch (SocketTimeoutException timeoutEx) {
+                                            if (System.currentTimeMillis() - lastPongAt > 42000L) {
+                                                break;
+                                            }
+                                            sendFrame(0x9, new byte[0], 0, 0);
+                                            continue;
+                                        }
+                                        if (h0 < 0)
+                                            break;
                                         int h1 = wsIn.read();
-                                        if (h1 < 0) break;
+                                        if (h1 < 0)
+                                            break;
+                                        lastPongAt = System.currentTimeMillis();
                                         int op = h0 & 0x0f;
                                         long len = h1 & 0x7f;
                                         if (len == 126) {
                                             int b2 = wsIn.read();
                                             int b3 = wsIn.read();
-                                            if (b2 < 0 || b3 < 0) break;
+                                            if (b2 < 0 || b3 < 0)
+                                                break;
                                             len = ((b2 & 0xff) << 8) | (b3 & 0xff);
                                         } else if (len == 127) {
                                             len = 0;
                                             for (int k = 0; k < 8; k++) {
                                                 int bx = wsIn.read();
-                                                if (bx < 0) return;
+                                                if (bx < 0)
+                                                    return;
                                                 len = (len << 8) | (bx & 0xff);
                                             }
                                         }
@@ -271,10 +307,12 @@ public class ScreenCaptureService extends Service {
                                         int readSoFar = 0;
                                         while (readSoFar < pl.length) {
                                             int r = wsIn.read(pl, readSoFar, pl.length - readSoFar);
-                                            if (r < 0) break;
+                                            if (r < 0)
+                                                break;
                                             readSoFar += r;
                                         }
-                                        if (op == 0x8) break;
+                                        if (op == 0x8)
+                                            break;
                                         if (op == 0x9) {
                                             sendFrame(0xA, pl, 0, pl.length);
                                         }
@@ -288,7 +326,8 @@ public class ScreenCaptureService extends Service {
                             }
                         }, "RizeWsReader-" + channelName).start();
                     } catch (Exception e) {
-                        android.util.Log.w("RizeScreenShare", "WS (" + channelName + ") fallback to HTTP: " + e.getMessage());
+                        android.util.Log.w("RizeScreenShare",
+                                "WS (" + channelName + ") fallback to HTTP: " + e.getMessage());
                         close();
                     } finally {
                         connecting = false;
@@ -298,12 +337,16 @@ public class ScreenCaptureService extends Service {
         }
 
         boolean sendFrame(int opcode, byte[] payload, int offset, int length) {
-            if (!connected || out == null) return false;
+            if (!connected || out == null)
+                return false;
             try {
                 int hdrLen;
-                if (length <= 125) hdrLen = 2;
-                else if (length <= 65535) hdrLen = 4;
-                else hdrLen = 10;
+                if (length <= 125)
+                    hdrLen = 2;
+                else if (length <= 65535)
+                    hdrLen = 4;
+                else
+                    hdrLen = 10;
 
                 byte[] frame = new byte[hdrLen + 4 + length];
                 frame[0] = (byte) (0x80 | (opcode & 0x0f));
@@ -335,7 +378,8 @@ public class ScreenCaptureService extends Service {
                 }
 
                 synchronized (writeLock) {
-                    if (!connected || out == null) return false;
+                    if (!connected || out == null)
+                        return false;
                     out.write(frame);
                     out.flush();
                 }
@@ -488,7 +532,7 @@ public class ScreenCaptureService extends Service {
                 1,
                 0L,
                 TimeUnit.MILLISECONDS,
-                new ArrayBlockingQueue<Runnable>(24),
+                new ArrayBlockingQueue<Runnable>(32),
                 new ThreadPoolExecutor.DiscardOldestPolicy());
     }
 
@@ -522,9 +566,12 @@ public class ScreenCaptureService extends Service {
             if (passedRoom != null && !passedRoom.isEmpty()) {
                 roomId = passedRoom;
             }
-            if (passedPresenterId != null) presenterId = passedPresenterId;
-            if (passedPresenterName != null) presenterName = passedPresenterName;
-            if (passedPresenterRole != null && !passedPresenterRole.isEmpty()) presenterRole = passedPresenterRole;
+            if (passedPresenterId != null)
+                presenterId = passedPresenterId;
+            if (passedPresenterName != null)
+                presenterName = passedPresenterName;
+            if (passedPresenterRole != null && !passedPresenterRole.isEmpty())
+                presenterRole = passedPresenterRole;
             resolveHealthyServerAsync();
 
             startForegroundWithNotification();
@@ -817,7 +864,7 @@ public class ScreenCaptureService extends Service {
         }
     }
 
-        private void removeFloatingPenOverlay() {
+    private void removeFloatingPenOverlay() {
         isMarkModeEnabled = false;
         if (windowManager != null) {
             if (drawingOverlayView != null) {
@@ -951,7 +998,8 @@ public class ScreenCaptureService extends Service {
 
                         if (!loggedCapture) {
                             loggedCapture = true;
-                            android.util.Log.i("RizeScreenShare", "First ImageReader frame acquired: " + targetWidth + "x" + targetHeight);
+                            android.util.Log.i("RizeScreenShare",
+                                    "First ImageReader frame acquired: " + targetWidth + "x" + targetHeight);
                         }
 
                         long now = System.currentTimeMillis();
@@ -1053,7 +1101,8 @@ public class ScreenCaptureService extends Service {
     private boolean hasLoggedFirstUpload = false;
 
     private void drainStreamQuietly(InputStream is) {
-        if (is == null) return;
+        if (is == null)
+            return;
         try {
             byte[] buf = new byte[256];
             while (is.read(buf) != -1) {
@@ -1091,13 +1140,26 @@ public class ScreenCaptureService extends Service {
         return h != null && (h.contains("192.168.") || h.contains("10.0.2.2"));
     }
 
-    private boolean postJsonWithKeepAlive(String endpointPath, String jsonPayload, int connectTimeoutMs, int readTimeoutMs, boolean logUpload) {
-        List<String> hosts = buildOrderedHosts(serverUrl);
+    private boolean postJsonWithKeepAlive(String endpointPath, String jsonPayload, int connectTimeoutMs,
+            int readTimeoutMs, boolean logUpload) {
+        return postJsonWithKeepAlive(endpointPath, jsonPayload, connectTimeoutMs, readTimeoutMs, logUpload, false);
+    }
+
+    private boolean postJsonWithKeepAlive(String endpointPath, String jsonPayload, int connectTimeoutMs,
+            int readTimeoutMs, boolean logUpload, boolean activeServerOnly) {
+        List<String> hosts;
+        if (activeServerOnly && serverUrl != null && !serverUrl.isEmpty()) {
+            hosts = new ArrayList<String>(1);
+            hosts.add(serverUrl);
+        } else {
+            hosts = buildOrderedHosts(serverUrl);
+        }
         long now = System.currentTimeMillis();
         byte[] bytes = jsonPayload.getBytes(StandardCharsets.UTF_8);
 
         for (String h : hosts) {
-            // Never block main cloud/active backend; only skip unreachable local dev IPs temporarily
+            // Never block main cloud/active backend; only skip unreachable local dev IPs
+            // temporarily
             if (isLocalDevHost(h)) {
                 Long blockedUntil = unreachableHostUntil.get(h);
                 if (blockedUntil != null && blockedUntil > now) {
@@ -1181,7 +1243,8 @@ public class ScreenCaptureService extends Service {
                             unreachableHostUntil.put(candidate, System.currentTimeMillis() + 20000L);
                         }
                     } finally {
-                        if (conn != null) conn.disconnect();
+                        if (conn != null)
+                            conn.disconnect();
                     }
                 }
             }
@@ -1197,7 +1260,8 @@ public class ScreenCaptureService extends Service {
         new Thread(new Runnable() {
             @Override
             public void run() {
-                postJsonWithKeepAlive("/api/sessions/" + targetRoom + "/screen-frame", "{\"active\":false}", 2000, 2000, false);
+                postJsonWithKeepAlive("/api/sessions/" + targetRoom + "/screen-frame", "{\"active\":false}", 2000, 2000,
+                        false);
             }
         }, "RizeStopFrame").start();
     }
@@ -1256,7 +1320,8 @@ public class ScreenCaptureService extends Service {
                     if (!sentViaWs) {
                         String b64 = "data:image/jpeg;base64," + Base64.encodeToString(frameToSend, Base64.NO_WRAP);
                         String jsonPayload = "{\"active\":true,\"seq\":" + seq + ",\"frame\":\"" + b64 + "\"}";
-                        postJsonWithKeepAlive("/api/sessions/" + roomId + "/screen-frame", jsonPayload, 2000, 2000, true);
+                        postJsonWithKeepAlive("/api/sessions/" + roomId + "/screen-frame", jsonPayload, 2000, 2000,
+                                true);
                     }
                 }
                 synchronized (frameLock) {
@@ -1312,6 +1377,10 @@ public class ScreenCaptureService extends Service {
             audioCaptureThread = new Thread(new Runnable() {
                 @Override
                 public void run() {
+                    try {
+                        Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO);
+                    } catch (Throwable ignored) {
+                    }
                     final int CHUNK_SIZE = 3840; // 80ms @ 24kHz 16-bit mono for smooth reel & music audio
                     byte[] chunkBuffer = new byte[CHUNK_SIZE];
                     int silentHoldChunks = 0;
@@ -1336,7 +1405,8 @@ public class ScreenCaptureService extends Service {
                             for (int i = 0; i < bytesRead - 1; i += 2) {
                                 short sample = (short) ((chunkBuffer[i] & 0xFF) | (chunkBuffer[i + 1] << 8));
                                 int abs = Math.abs(sample);
-                                if (abs > maxAmp) maxAmp = abs;
+                                if (abs > maxAmp)
+                                    maxAmp = abs;
                             }
 
                             if (maxAmp > 22) {
@@ -1356,7 +1426,7 @@ public class ScreenCaptureService extends Service {
                             if (shouldSend) {
                                 final long seq = ++audioSeqCounter;
                                 final byte[] pcmCopy = Arrays.copyOf(chunkBuffer, bytesRead);
-                                sendAudioPcmToServer(pcmCopy, seq);
+                                sendAudioPcmToServer(pcmCopy, seq, System.currentTimeMillis());
                             }
                         }
                     }
@@ -1405,17 +1475,31 @@ public class ScreenCaptureService extends Service {
         int totalDataLen = pcmDataLength + 36;
 
         byte[] header = new byte[44];
-        header[0] = 'R'; header[1] = 'I'; header[2] = 'F'; header[3] = 'F';
+        header[0] = 'R';
+        header[1] = 'I';
+        header[2] = 'F';
+        header[3] = 'F';
         header[4] = (byte) (totalDataLen & 0xff);
         header[5] = (byte) ((totalDataLen >> 8) & 0xff);
         header[6] = (byte) ((totalDataLen >> 16) & 0xff);
         header[7] = (byte) ((totalDataLen >> 24) & 0xff);
-        header[8] = 'W'; header[9] = 'A'; header[10] = 'V'; header[11] = 'E';
+        header[8] = 'W';
+        header[9] = 'A';
+        header[10] = 'V';
+        header[11] = 'E';
 
-        header[12] = 'f'; header[13] = 'm'; header[14] = 't'; header[15] = ' ';
-        header[16] = 16; header[17] = 0; header[18] = 0; header[19] = 0;
-        header[20] = 1; header[21] = 0;
-        header[22] = (byte) channels; header[23] = 0;
+        header[12] = 'f';
+        header[13] = 'm';
+        header[14] = 't';
+        header[15] = ' ';
+        header[16] = 16;
+        header[17] = 0;
+        header[18] = 0;
+        header[19] = 0;
+        header[20] = 1;
+        header[21] = 0;
+        header[22] = (byte) channels;
+        header[23] = 0;
         header[24] = (byte) (sampleRate & 0xff);
         header[25] = (byte) ((sampleRate >> 8) & 0xff);
         header[26] = (byte) ((sampleRate >> 16) & 0xff);
@@ -1424,10 +1508,15 @@ public class ScreenCaptureService extends Service {
         header[29] = (byte) ((byteRate >> 8) & 0xff);
         header[30] = (byte) ((byteRate >> 16) & 0xff);
         header[31] = (byte) ((byteRate >> 24) & 0xff);
-        header[32] = (byte) blockAlign; header[33] = 0;
-        header[34] = (byte) bitsPerSample; header[35] = 0;
+        header[32] = (byte) blockAlign;
+        header[33] = 0;
+        header[34] = (byte) bitsPerSample;
+        header[35] = 0;
 
-        header[36] = 'd'; header[37] = 'a'; header[38] = 't'; header[39] = 'a';
+        header[36] = 'd';
+        header[37] = 'a';
+        header[38] = 't';
+        header[39] = 'a';
         header[40] = (byte) (pcmDataLength & 0xff);
         header[41] = (byte) ((pcmDataLength >> 8) & 0xff);
         header[42] = (byte) ((pcmDataLength >> 16) & 0xff);
@@ -1435,21 +1524,120 @@ public class ScreenCaptureService extends Service {
         return header;
     }
 
-    private void sendAudioPcmToServer(final byte[] pcmBytes, final long seq) {
+    private static final int[] IMA_INDEX_TABLE = {
+            -1, -1, -1, -1, 2, 4, 6, 8,
+            -1, -1, -1, -1, 2, 4, 6, 8
+    };
+
+    private static final int[] IMA_STEP_TABLE = {
+            7, 8, 9, 10, 11, 12, 13, 14, 16, 17,
+            19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+            50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
+            130, 143, 157, 173, 190, 209, 230, 253, 279, 307,
+            337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
+            876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
+            2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358,
+            5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
+            15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+    };
+
+    private int adpcmStepIndex = 0;
+
+    // 4:1 IMA-ADPCM compression (3840B 24kHz PCM -> 964B = single TCP packet, 96
+    // kbps)
+    private byte[] encodeImaAdpcm(byte[] pcmBytes) {
+        int numSamples = pcmBytes.length / 2;
+        if (numSamples < 2)
+            return null;
+        int remaining = numSamples - 1;
+        int packedBytes = (remaining + 1) >>> 1;
+        byte[] out = new byte[4 + packedBytes];
+
+        int predictor = (short) ((pcmBytes[0] & 0xff) | (pcmBytes[1] << 8));
+        int stepIndex = Math.max(0, Math.min(88, adpcmStepIndex));
+        out[0] = (byte) (predictor & 0xff);
+        out[1] = (byte) ((predictor >> 8) & 0xff);
+        out[2] = (byte) stepIndex;
+        out[3] = (byte) (remaining & 1);
+
+        int outPos = 4;
+        for (int i = 1; i < numSamples; i++) {
+            int sample = (short) ((pcmBytes[i * 2] & 0xff) | (pcmBytes[i * 2 + 1] << 8));
+            int step = IMA_STEP_TABLE[stepIndex];
+            int diff = sample - predictor;
+            int nibble = 0;
+            if (diff < 0) {
+                nibble = 8;
+                diff = -diff;
+            }
+            int delta = step >> 3;
+            if (diff >= step) {
+                nibble |= 4;
+                diff -= step;
+                delta += step;
+            }
+            step >>= 1;
+            if (diff >= step) {
+                nibble |= 2;
+                diff -= step;
+                delta += step;
+            }
+            step >>= 1;
+            if (diff >= step) {
+                nibble |= 1;
+                delta += step;
+            }
+            predictor = (nibble & 8) != 0 ? (predictor - delta) : (predictor + delta);
+            if (predictor > 32767)
+                predictor = 32767;
+            else if (predictor < -32768)
+                predictor = -32768;
+
+            stepIndex += IMA_INDEX_TABLE[nibble];
+            if (stepIndex < 0)
+                stepIndex = 0;
+            else if (stepIndex > 88)
+                stepIndex = 88;
+
+            int j = i - 1;
+            if ((j & 1) == 0) {
+                out[outPos] = (byte) (nibble & 0x0f);
+            } else {
+                out[outPos] |= (byte) ((nibble & 0x0f) << 4);
+                outPos++;
+            }
+        }
+        adpcmStepIndex = stepIndex;
+        return out;
+    }
+
+    private void sendAudioPcmToServer(final byte[] pcmBytes, final long seq, final long capturedAtMs) {
         if (audioNetworkExecutor == null || audioNetworkExecutor.isShutdown() || pcmBytes == null) {
             return;
         }
         audioNetworkExecutor.execute(new Runnable() {
             @Override
             public void run() {
+                if (System.currentTimeMillis() - capturedAtMs > 550L) {
+                    return;
+                }
                 if (!audioWs.connected) {
                     audioWs.connectAsync();
                 }
                 boolean sentViaWs = false;
                 if (audioWs.connected) {
                     final int sr = 24000;
-                    byte[] pkt = new byte[9 + pcmBytes.length];
-                    pkt[0] = 0x02;
+                    byte[] payloadBody = pcmBytes;
+                    byte msgType = 0x02;
+                    if (audioWs.supportsAdpcm) {
+                        byte[] adpcm = encodeImaAdpcm(pcmBytes);
+                        if (adpcm != null) {
+                            payloadBody = adpcm;
+                            msgType = 0x04;
+                        }
+                    }
+                    byte[] pkt = new byte[9 + payloadBody.length];
+                    pkt[0] = msgType;
                     pkt[1] = (byte) ((seq >>> 24) & 0xff);
                     pkt[2] = (byte) ((seq >>> 16) & 0xff);
                     pkt[3] = (byte) ((seq >>> 8) & 0xff);
@@ -1458,13 +1646,15 @@ public class ScreenCaptureService extends Service {
                     pkt[6] = (byte) ((sr >>> 16) & 0xff);
                     pkt[7] = (byte) ((sr >>> 8) & 0xff);
                     pkt[8] = (byte) (sr & 0xff);
-                    System.arraycopy(pcmBytes, 0, pkt, 9, pcmBytes.length);
+                    System.arraycopy(payloadBody, 0, pkt, 9, payloadBody.length);
                     sentViaWs = audioWs.sendFrame(0x2, pkt, 0, pkt.length);
                 }
-                if (!sentViaWs) {
+                if (!sentViaWs && audioWs.disconnectedSinceAt > 0L
+                        && (System.currentTimeMillis() - audioWs.disconnectedSinceAt) > 1200L) {
                     String base64Pcm = Base64.encodeToString(pcmBytes, Base64.NO_WRAP);
-                    String json = "{\"pcmBase64\":\"" + base64Pcm + "\",\"sr\":24000,\"seq\":" + seq + ",\"senderId\":\"RW-MEDIA-AUDIO\"}";
-                    postJsonWithKeepAlive("/api/sessions/" + roomId + "/audio-chunk", json, 1500, 1500, false);
+                    String json = "{\"pcmBase64\":\"" + base64Pcm + "\",\"sr\":24000,\"seq\":" + seq
+                            + ",\"senderId\":\"RW-MEDIA-AUDIO\"}";
+                    postJsonWithKeepAlive("/api/sessions/" + roomId + "/audio-chunk", json, 900, 900, false, true);
                 }
             }
         });
@@ -1527,7 +1717,10 @@ public class ScreenCaptureService extends Service {
         MainActivity.notifyJsScreenShareState(false);
 
         if (wakeLock != null && wakeLock.isHeld()) {
-            try { wakeLock.release(); } catch (Exception ignored) {}
+            try {
+                wakeLock.release();
+            } catch (Exception ignored) {
+            }
         }
         stopForeground(true);
         stopSelf();
