@@ -536,6 +536,56 @@ public class ScreenCaptureService extends Service {
                 new ThreadPoolExecutor.DiscardOldestPolicy());
     }
 
+    @SuppressWarnings("deprecation")
+    private Intent extractResultDataLegacy(Intent intent) {
+        return intent.getParcelableExtra("resultData");
+    }
+
+    private Intent extractResultData(Intent intent) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return intent.getParcelableExtra("resultData", Intent.class);
+        }
+        return extractResultDataLegacy(intent);
+    }
+
+    @SuppressWarnings("deprecation")
+    private int getLegacyOverlayType() {
+        return WindowManager.LayoutParams.TYPE_PHONE;
+    }
+
+    private int getOverlayWindowType() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : getLegacyOverlayType();
+    }
+
+    @SuppressWarnings("deprecation")
+    private Notification.Builder createLegacyNotificationBuilder() {
+        return new Notification.Builder(this);
+    }
+
+    private Notification.Builder createNotificationBuilder() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new Notification.Builder(this, CHANNEL_ID)
+                : createLegacyNotificationBuilder();
+    }
+
+    @SuppressWarnings("deprecation")
+    private int[] getScreenSizeAndDensityLegacy(WindowManager wm) {
+        DisplayMetrics metrics = new DisplayMetrics();
+        wm.getDefaultDisplay().getRealMetrics(metrics);
+        return new int[] { metrics.widthPixels, metrics.heightPixels, metrics.densityDpi };
+    }
+
+    private int[] getScreenSizeAndDensity(WindowManager wm) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Rect bounds = wm.getCurrentWindowMetrics().getBounds();
+            int density = getResources().getConfiguration().densityDpi;
+            return new int[] { Math.max(1, bounds.width()), Math.max(1, bounds.height()), density };
+        }
+        return getScreenSizeAndDensityLegacy(wm);
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null) {
@@ -550,7 +600,7 @@ public class ScreenCaptureService extends Service {
 
         if (ACTION_START.equals(action)) {
             int resultCode = intent.getIntExtra("resultCode", Activity.RESULT_CANCELED);
-            Intent resultData = intent.getParcelableExtra("resultData");
+            Intent resultData = extractResultData(intent);
             String passedServer = intent.getStringExtra("serverUrl");
             String passedRoom = intent.getStringExtra("roomId");
             String passedPresenterId = intent.getStringExtra("presenterId");
@@ -607,9 +657,7 @@ public class ScreenCaptureService extends Service {
         }
 
         try {
-            int overlayType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                    ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                    : WindowManager.LayoutParams.TYPE_PHONE;
+            int overlayType = getOverlayWindowType();
 
             // 1. Full-Screen Transparent Drawing Canvas Overlay
             drawingOverlayView = new FullScreenDrawingView(this);
@@ -902,9 +950,7 @@ public class ScreenCaptureService extends Service {
                 : PendingIntent.FLAG_UPDATE_CURRENT;
         PendingIntent contentIntent = PendingIntent.getActivity(this, 0, openIntent, pendingFlags);
 
-        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                ? new Notification.Builder(this, CHANNEL_ID)
-                : new Notification.Builder(this);
+        Notification.Builder builder = createNotificationBuilder();
 
         Notification notification = builder
                 .setContentTitle("RizeWorld Screen Share & Floating Pen Active")
@@ -959,14 +1005,15 @@ public class ScreenCaptureService extends Service {
             }, mainHandler);
 
             WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
-            DisplayMetrics metrics = new DisplayMetrics();
-            wm.getDefaultDisplay().getRealMetrics(metrics);
+            int[] screenInfo = getScreenSizeAndDensity(wm);
+            int screenW = screenInfo[0];
+            int screenH = screenInfo[1];
 
-            final int targetWidth = metrics.widthPixels > metrics.heightPixels ? 640 : 360;
+            final int targetWidth = screenW > screenH ? 640 : 360;
             final int targetHeight = Math.max(
                     320,
-                    (int) (((float) metrics.heightPixels / (float) metrics.widthPixels) * targetWidth));
-            final int density = metrics.densityDpi;
+                    (int) (((float) screenH / (float) screenW) * targetWidth));
+            final int density = screenInfo[2];
 
             captureThread = new HandlerThread("RizeBgScreenCapture");
             captureThread.start();
@@ -1168,7 +1215,7 @@ public class ScreenCaptureService extends Service {
             }
             HttpURLConnection conn = null;
             try {
-                URL url = new URL(h + endpointPath);
+                URL url = URI.create(h + endpointPath).toURL();
                 conn = (HttpURLConnection) url.openConnection();
                 conn.setRequestMethod("POST");
                 conn.setConnectTimeout(connectTimeoutMs);
@@ -1221,7 +1268,7 @@ public class ScreenCaptureService extends Service {
                 for (String candidate : candidates) {
                     HttpURLConnection conn = null;
                     try {
-                        URL url = new URL(candidate + "/api/health");
+                        URL url = URI.create(candidate + "/api/health").toURL();
                         conn = (HttpURLConnection) url.openConnection();
                         conn.setRequestMethod("GET");
                         conn.setConnectTimeout(1500);
@@ -1469,61 +1516,6 @@ public class ScreenCaptureService extends Service {
         }
     }
 
-    private byte[] createWavHeader(int pcmDataLength, int sampleRate, int channels, int bitsPerSample) {
-        int byteRate = sampleRate * channels * (bitsPerSample / 8);
-        int blockAlign = channels * (bitsPerSample / 8);
-        int totalDataLen = pcmDataLength + 36;
-
-        byte[] header = new byte[44];
-        header[0] = 'R';
-        header[1] = 'I';
-        header[2] = 'F';
-        header[3] = 'F';
-        header[4] = (byte) (totalDataLen & 0xff);
-        header[5] = (byte) ((totalDataLen >> 8) & 0xff);
-        header[6] = (byte) ((totalDataLen >> 16) & 0xff);
-        header[7] = (byte) ((totalDataLen >> 24) & 0xff);
-        header[8] = 'W';
-        header[9] = 'A';
-        header[10] = 'V';
-        header[11] = 'E';
-
-        header[12] = 'f';
-        header[13] = 'm';
-        header[14] = 't';
-        header[15] = ' ';
-        header[16] = 16;
-        header[17] = 0;
-        header[18] = 0;
-        header[19] = 0;
-        header[20] = 1;
-        header[21] = 0;
-        header[22] = (byte) channels;
-        header[23] = 0;
-        header[24] = (byte) (sampleRate & 0xff);
-        header[25] = (byte) ((sampleRate >> 8) & 0xff);
-        header[26] = (byte) ((sampleRate >> 16) & 0xff);
-        header[27] = (byte) ((sampleRate >> 24) & 0xff);
-        header[28] = (byte) (byteRate & 0xff);
-        header[29] = (byte) ((byteRate >> 8) & 0xff);
-        header[30] = (byte) ((byteRate >> 16) & 0xff);
-        header[31] = (byte) ((byteRate >> 24) & 0xff);
-        header[32] = (byte) blockAlign;
-        header[33] = 0;
-        header[34] = (byte) bitsPerSample;
-        header[35] = 0;
-
-        header[36] = 'd';
-        header[37] = 'a';
-        header[38] = 't';
-        header[39] = 'a';
-        header[40] = (byte) (pcmDataLength & 0xff);
-        header[41] = (byte) ((pcmDataLength >> 8) & 0xff);
-        header[42] = (byte) ((pcmDataLength >> 16) & 0xff);
-        header[43] = (byte) ((pcmDataLength >> 24) & 0xff);
-        return header;
-    }
-
     private static final int[] IMA_INDEX_TABLE = {
             -1, -1, -1, -1, 2, 4, 6, 8,
             -1, -1, -1, -1, 2, 4, 6, 8
@@ -1722,7 +1714,7 @@ public class ScreenCaptureService extends Service {
             } catch (Exception ignored) {
             }
         }
-        stopForeground(true);
+        stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf();
     }
 
