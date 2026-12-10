@@ -948,14 +948,6 @@ export default function TrainerMeetStudio({
                   )}
                   <button
                     type="button"
-                    onClick={enterAnnotationStudio}
-                    className="px-3 py-1.5 rounded-full bg-[#A8C7FA] text-[#062E6F] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <FiPenTool size={12} />
-                    <span>Annotation Studio</span>
-                  </button>
-                  <button
-                    type="button"
                     onClick={uploadedFileName ? onClearSharedFile : onToggleScreenShare}
                     className="px-3 py-1.5 rounded-full bg-[#EA4335] text-white text-xs font-bold cursor-pointer"
                   >
