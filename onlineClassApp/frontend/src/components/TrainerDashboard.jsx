@@ -35,6 +35,121 @@ import {
   FiMessageSquare,
 } from './icons.jsx';
 
+const DAY_OPTIONS = ['Today', 'Tomorrow', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map(
+  (d) => ({ value: d, label: d })
+);
+
+const DEFAULT_MODULE_LIST = [
+  'Web Development',
+  'SMM',
+  'SEO',
+  'Graphic Design',
+  'Video Editing',
+  'Performance Marketing',
+  'AI Tools',
+];
+
+function getBatchDropdownOptions(instituteBatches = []) {
+  return [
+    { value: '', label: 'All Online Batches' },
+    ...instituteBatches.map((b) => ({
+      value: b.batchId,
+      label: `${b.batchName} (${b.mode})`,
+    })),
+  ];
+}
+
+function getModuleDropdownOptions(instituteBatches = [], batchId = '', emptyLabel = 'Select Subject / Module') {
+  const batchMods = (instituteBatches.find((b) => b.batchId === batchId)?.modules || []).map((m) => m.name);
+  return [
+    { value: '', label: emptyLabel },
+    ...Array.from(new Set([...batchMods, ...DEFAULT_MODULE_LIST])).map((mod) => ({
+      value: mod,
+      label: mod,
+    })),
+  ];
+}
+
+function ModalDropdown({ value, onChange, options, placeholder = 'Select...' }) {
+  const [isOpen, setIsOpen] = useState(false);
+  const containerRef = useRef(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleOutside = (e) => {
+      if (containerRef.current && !containerRef.current.contains(e.target)) {
+        setIsOpen(false);
+      }
+    };
+    const handleEscape = (e) => {
+      if (e.key === 'Escape') setIsOpen(false);
+    };
+    document.addEventListener('pointerdown', handleOutside);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [isOpen]);
+
+  const selected = options.find((opt) => opt.value === value);
+
+  return (
+    <div ref={containerRef} className="relative w-full">
+      <button
+        type="button"
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setIsOpen((prev) => !prev);
+        }}
+        className={`w-full px-3.5 py-2.5 rounded-2xl border text-xs font-bold flex items-center justify-between gap-2 text-left transition-all cursor-pointer ${
+          isOpen
+            ? 'bg-white border-[#005FE6] ring-2 ring-[#005FE6]/20 text-slate-900'
+            : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100/80'
+        }`}
+      >
+        <span className="truncate">{selected ? selected.label : placeholder}</span>
+        <FiChevronDown
+          size={14}
+          className={`shrink-0 text-slate-400 transition-transform duration-150 ${
+            isOpen ? 'rotate-180 text-[#005FE6]' : ''
+          }`}
+        />
+      </button>
+
+      {isOpen && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="absolute left-0 right-0 mt-1.5 z-50 bg-white border border-slate-200 rounded-2xl shadow-xl py-1.5 max-h-52 overflow-y-auto"
+        >
+          {options.map((opt) => {
+            const active = opt.value === value;
+            return (
+              <button
+                key={String(opt.value)}
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onChange(opt.value);
+                  setIsOpen(false);
+                }}
+                className={`w-full px-3.5 py-2 text-left text-xs font-bold flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                  active ? 'bg-blue-50 text-[#005FE6]' : 'text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <span className="truncate">{opt.label}</span>
+                {active && <span className="w-2 h-2 rounded-full bg-[#005FE6] shrink-0" />}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 const normalizeAssetUrl = (url, fallback) => {
   if (!url || typeof url !== 'string') return fallback;
   if (url.startsWith('/assets/')) return `.${url}`;
@@ -2220,10 +2335,9 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div className="space-y-1.5">
                   <label className="text-xs font-black text-slate-900">Target Online Batch</label>
-                  <select
+                  <ModalDropdown
                     value={scheduleForm.batchId}
-                    onChange={(e) => {
-                      const nextId = e.target.value;
+                    onChange={(nextId) => {
                       const picked = instituteBatches.find((b) => b.batchId === nextId);
                       setScheduleForm((prev) => ({
                         ...prev,
@@ -2232,50 +2346,29 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                         moduleName: picked?.currentModule || prev.moduleName,
                       }));
                     }}
-                    className="w-full px-3 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#005FE6]"
-                  >
-                    <option value="">All Online Batches</option>
-                    {instituteBatches.map((b) => (
-                      <option key={b.batchId} value={b.batchId}>
-                        {b.batchName} ({b.mode})
-                      </option>
-                    ))}
-                  </select>
+                    options={getBatchDropdownOptions(instituteBatches)}
+                    placeholder="All Online Batches"
+                  />
                 </div>
 
                 <div className="space-y-1.5">
                   <label className="text-xs font-black text-slate-900">Subject / Module</label>
-                  <select
+                  <ModalDropdown
                     value={scheduleForm.moduleName}
-                    onChange={(e) =>
+                    onChange={(nextMod) =>
                       setScheduleForm((prev) => ({
                         ...prev,
-                        moduleName: e.target.value,
-                        domain: e.target.value || prev.domain,
+                        moduleName: nextMod,
+                        domain: nextMod || prev.domain,
                       }))
                     }
-                    className="w-full px-3 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#005FE6]"
-                  >
-                    <option value="">Select Subject / Module</option>
-                    {Array.from(
-                      new Set([
-                        ...(instituteBatches.find((b) => b.batchId === scheduleForm.batchId)?.modules || []).map(
-                          (m) => m.name
-                        ),
-                        'Web Development',
-                        'SMM',
-                        'SEO',
-                        'Graphic Design',
-                        'Video Editing',
-                        'Performance Marketing',
-                        'AI Tools',
-                      ])
-                    ).map((mod) => (
-                      <option key={mod} value={mod}>
-                        {mod}
-                      </option>
-                    ))}
-                  </select>
+                    options={getModuleDropdownOptions(
+                      instituteBatches,
+                      scheduleForm.batchId,
+                      'Select Subject / Module'
+                    )}
+                    placeholder="Select Subject / Module"
+                  />
                 </div>
               </div>
 
@@ -2299,26 +2392,12 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                 <div className="grid grid-cols-3 gap-2">
                   <div className="space-y-1">
                     <label className="text-xs font-black text-slate-900">Day</label>
-                    <div className="relative">
-                      <select
-                        value={scheduleForm.day}
-                        onChange={(e) => setScheduleForm((prev) => ({ ...prev, day: e.target.value }))}
-                        className="w-full appearance-none px-3 py-2.5 pr-7 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#005FE6] cursor-pointer"
-                      >
-                        <option value="Today">Today</option>
-                        <option value="Tomorrow">Tomorrow</option>
-                        <option value="Monday">Monday</option>
-                        <option value="Tuesday">Tuesday</option>
-                        <option value="Wednesday">Wednesday</option>
-                        <option value="Thursday">Thursday</option>
-                        <option value="Friday">Friday</option>
-                        <option value="Saturday">Saturday</option>
-                        <option value="Sunday">Sunday</option>
-                      </select>
-                      <div className="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400">
-                        <FiChevronDown size={14} />
-                      </div>
-                    </div>
+                    <ModalDropdown
+                      value={scheduleForm.day}
+                      onChange={(nextDay) => setScheduleForm((prev) => ({ ...prev, day: nextDay }))}
+                      options={DAY_OPTIONS}
+                      placeholder="Today"
+                    />
                   </div>
 
                   <div className="space-y-1">
@@ -2492,10 +2571,9 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div className="space-y-1">
                   <label className="text-xs font-black text-slate-900">Batch</label>
-                  <select
+                  <ModalDropdown
                     value={rescheduleForm.batchId}
-                    onChange={(e) => {
-                      const nextId = e.target.value;
+                    onChange={(nextId) => {
                       const picked = instituteBatches.find((b) => b.batchId === nextId);
                       setRescheduleForm((prev) => ({
                         ...prev,
@@ -2503,53 +2581,32 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                         batch: picked ? picked.batchName : 'Online Live Batch',
                       }));
                     }}
-                    className="w-full px-3 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#005FE6]"
-                  >
-                    <option value="">All Online Batches</option>
-                    {instituteBatches.map((b) => (
-                      <option key={b.batchId} value={b.batchId}>
-                        {b.batchName} ({b.mode})
-                      </option>
-                    ))}
-                  </select>
+                    options={getBatchDropdownOptions(instituteBatches)}
+                    placeholder="All Online Batches"
+                  />
                 </div>
 
                 <div className="space-y-1">
                   <label className="text-xs font-black text-slate-900">Subject / Module</label>
-                  <select
+                  <ModalDropdown
                     value={rescheduleForm.moduleName}
-                    onChange={(e) => setRescheduleForm((prev) => ({ ...prev, moduleName: e.target.value }))}
-                    className="w-full px-3 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#005FE6]"
-                  >
-                    <option value="">Auto from Title</option>
-                    {Array.from(
-                      new Set([
-                        ...(instituteBatches.find((b) => b.batchId === rescheduleForm.batchId)?.modules || []).map(
-                          (m) => m.name
-                        ),
-                        'Web Development',
-                        'SMM',
-                        'SEO',
-                        'Graphic Design',
-                        'Video Editing',
-                        'Performance Marketing',
-                        'AI Tools',
-                      ])
-                    ).map((mod) => (
-                      <option key={mod} value={mod}>
-                        {mod}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(nextMod) => setRescheduleForm((prev) => ({ ...prev, moduleName: nextMod }))}
+                    options={getModuleDropdownOptions(
+                      instituteBatches,
+                      rescheduleForm.batchId,
+                      'Auto from Title'
+                    )}
+                    placeholder="Auto from Title"
+                  />
                 </div>
               </div>
 
               <div className="space-y-1">
                 <label className="text-xs font-black text-slate-900">Assigned Trainer</label>
-                <select
+                <ModalDropdown
                   value={rescheduleForm.trainerId}
-                  onChange={(e) => {
-                    const trn = facultyTrainers.find((t) => t.trainerId === e.target.value);
+                  onChange={(nextTrnId) => {
+                    const trn = facultyTrainers.find((t) => t.trainerId === nextTrnId);
                     if (trn) {
                       setRescheduleForm((prev) => ({
                         ...prev,
@@ -2559,38 +2616,22 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                       }));
                     }
                   }}
-                  className="w-full px-3 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#005FE6]"
-                >
-                  {facultyTrainers.map((trn) => (
-                    <option key={trn.trainerId} value={trn.trainerId}>
-                      {trn.name} ({trn.shortRole})
-                    </option>
-                  ))}
-                </select>
+                  options={facultyTrainers.map((trn) => ({
+                    value: trn.trainerId,
+                    label: `${trn.name} (${trn.shortRole})`,
+                  }))}
+                  placeholder="Select Trainer"
+                />
               </div>
               <div className="grid grid-cols-3 gap-2">
                 <div className="space-y-1">
                   <label className="text-xs font-black text-slate-900">Day</label>
-                  <div className="relative">
-                    <select
-                      value={rescheduleForm.day}
-                      onChange={(e) => setRescheduleForm((prev) => ({ ...prev, day: e.target.value }))}
-                      className="w-full appearance-none px-3 py-2.5 pr-7 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#005FE6] cursor-pointer"
-                    >
-                      <option value="Today">Today</option>
-                      <option value="Tomorrow">Tomorrow</option>
-                      <option value="Monday">Monday</option>
-                      <option value="Tuesday">Tuesday</option>
-                      <option value="Wednesday">Wednesday</option>
-                      <option value="Thursday">Thursday</option>
-                      <option value="Friday">Friday</option>
-                      <option value="Saturday">Saturday</option>
-                      <option value="Sunday">Sunday</option>
-                    </select>
-                    <div className="absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400">
-                      <FiChevronDown size={14} />
-                    </div>
-                  </div>
+                  <ModalDropdown
+                    value={rescheduleForm.day}
+                    onChange={(nextDay) => setRescheduleForm((prev) => ({ ...prev, day: nextDay }))}
+                    options={DAY_OPTIONS}
+                    placeholder="Today"
+                  />
                 </div>
 
                 <div className="space-y-1">
