@@ -278,6 +278,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
   const [isBroadcasting, setIsBroadcasting] = useState(false);
   const [selectedFilterTab, setSelectedFilterTab] = useState('All');
   const [facultyTrainers, setFacultyTrainers] = useState(FACULTY_TRAINERS);
+  const [instituteBatches, setInstituteBatches] = useState([]);
   const [selectedFacultyFilter, setSelectedFacultyFilter] = useState('all');
   const [isScheduleModalOpen, setIsScheduleModalOpen] = useState(false);
   const [scheduleForm, setScheduleForm] = useState({
@@ -285,6 +286,9 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
     trainerId: user?.instituteId || '',
     trainerName: user?.name || '',
     trainerAvatar: '',
+    batchId: '',
+    batch: 'Online Live Batch',
+    moduleName: '',
     day: 'Today',
     startTime: '17:00',
     endTime: '18:30',
@@ -294,6 +298,13 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
   });
   const [rescheduleModalSession, setRescheduleModalSession] = useState(null);
   const [rescheduleForm, setRescheduleForm] = useState({
+    title: '',
+    trainerId: '',
+    trainerName: '',
+    trainerAvatar: '',
+    batchId: '',
+    batch: '',
+    moduleName: '',
     day: 'Today',
     startTime: '10:00',
     endTime: '11:30',
@@ -459,9 +470,17 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
 
   const openRescheduleModal = (ses) => {
     const parsed = parseSessionDayAndTimes(ses);
+    const defaultBatch = instituteBatches.find((b) => b.isOnline) || instituteBatches[0] || null;
     setRescheduleModalSession(ses);
     setRescheduleForm({
       ...parsed,
+      title: ses?.title || '',
+      trainerId: ses?.trainerId || '',
+      trainerName: ses?.trainerName || '',
+      trainerAvatar: ses?.trainerAvatar || '',
+      batchId: ses?.batchId || defaultBatch?.batchId || '',
+      batch: ses?.batch || defaultBatch?.batchName || 'Online Live Batch',
+      moduleName: ses?.moduleName || (ses?.domain && ses.domain !== 'Marketing' ? ses.domain : '') || '',
       durationDays: Number(ses?.durationDays) || 30,
       bannerImage: ses?.bannerImage || '',
     });
@@ -477,6 +496,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
     );
     const targetId = rescheduleModalSession.sessionId;
     const resolvedDays = Math.max(1, Math.min(365, Number(rescheduleForm.durationDays) || 30));
+    const cleanTitle = (rescheduleForm.title || '').trim() || rescheduleModalSession.title || 'Live Class';
 
     let updatedFromServer = null;
     try {
@@ -484,6 +504,14 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          title: cleanTitle,
+          trainerId: rescheduleForm.trainerId || undefined,
+          trainerName: rescheduleForm.trainerName || undefined,
+          trainerAvatar: rescheduleForm.trainerAvatar || undefined,
+          batchId: rescheduleForm.batchId ?? '',
+          batch: rescheduleForm.batch || undefined,
+          moduleName: rescheduleForm.moduleName ?? '',
+          domain: rescheduleForm.moduleName || rescheduleModalSession.domain || 'Marketing',
           timeSlot,
           dayCategory,
           countdownBadge,
@@ -495,12 +523,12 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
-        showToast(data.message || 'Failed to update class time');
+        showToast(data.message || 'Failed to update class');
         return;
       }
       updatedFromServer = data.session || null;
     } catch (err) {
-      showToast('Backend unreachable. Could not update class time.');
+      showToast('Backend unreachable. Could not update class.');
       return;
     }
 
@@ -510,6 +538,12 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
           ? {
             ...prev,
             ...(updatedFromServer || {
+              title: cleanTitle,
+              trainerId: rescheduleForm.trainerId || prev.trainerId,
+              trainerName: rescheduleForm.trainerName || prev.trainerName,
+              batchId: rescheduleForm.batchId ?? prev.batchId,
+              batch: rescheduleForm.batch || prev.batch,
+              moduleName: rescheduleForm.moduleName ?? prev.moduleName,
               timeSlot,
               dayCategory,
               durationDays: resolvedDays,
@@ -525,6 +559,12 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
             ? {
               ...s,
               ...(updatedFromServer || {
+                title: cleanTitle,
+                trainerId: rescheduleForm.trainerId || s.trainerId,
+                trainerName: rescheduleForm.trainerName || s.trainerName,
+                batchId: rescheduleForm.batchId ?? s.batchId,
+                batch: rescheduleForm.batch || s.batch,
+                moduleName: rescheduleForm.moduleName ?? s.moduleName,
                 timeSlot,
                 countdownBadge,
                 dayCategory,
@@ -538,7 +578,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
     }
 
     setRescheduleModalSession(null);
-    showToast(`Class time updated (${resolvedDays} ${resolvedDays === 1 ? 'day' : 'days'} daily)`);
+    showToast('Class updated and synced to students!');
   };
 
   const handlePublishSchedule = async (e) => {
@@ -554,6 +594,11 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
       scheduleForm.endTime
     );
     const resolvedDays = Math.max(1, Math.min(365, Number(scheduleForm.durationDays) || 30));
+    const defaultBatch = instituteBatches.find((b) => b.isOnline) || instituteBatches[0] || null;
+    const resolvedBatchId = scheduleForm.batchId || defaultBatch?.batchId || '';
+    const resolvedBatchName =
+      scheduleForm.batch || defaultBatch?.batchName || 'Online Live Batch';
+    const resolvedModule = (scheduleForm.moduleName || '').trim();
 
     const newSession = {
       sessionId: `SES-SCH-${Date.now()}`,
@@ -561,8 +606,10 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
       trainerId: scheduleForm.trainerId || user?.instituteId || 'TR-101',
       trainerName: scheduleForm.trainerName || user?.name || 'Faculty Mentor',
       trainerAvatar: scheduleForm.trainerAvatar || '',
-      batch: 'AI & Digital Marketing • Batch 2026-A1',
-      domain: scheduleForm.domain || 'Marketing',
+      batchId: resolvedBatchId,
+      batch: resolvedBatchName,
+      moduleName: resolvedModule,
+      domain: resolvedModule || scheduleForm.domain || 'Marketing',
       dayCategory,
       timeSlot,
       countdownBadge,
@@ -609,6 +656,9 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
       trainerId: defaultTrn.trainerId,
       trainerName: defaultTrn.name,
       trainerAvatar: defaultTrn.avatar,
+      batchId: defaultBatch?.batchId || '',
+      batch: defaultBatch?.batchName || 'Online Live Batch',
+      moduleName: defaultBatch?.currentModule || '',
       day: 'Today',
       startTime: '17:00',
       endTime: '18:30',
@@ -980,9 +1030,32 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
         }
       } catch (err) { }
     }
+    async function fetchBatches() {
+      try {
+        const resB = await fetch(`${apiBase}/api/batches`);
+        const dataB = await resB.json();
+        if (resB.ok && dataB.success && Array.isArray(dataB.batches)) {
+          setInstituteBatches(dataB.batches);
+          const defaultB = dataB.batches.find((b) => b.isOnline) || dataB.batches[0];
+          if (defaultB) {
+            setScheduleForm((prev) =>
+              prev.batchId
+                ? prev
+                : {
+                    ...prev,
+                    batchId: defaultB.batchId,
+                    batch: defaultB.batchName,
+                    moduleName: prev.moduleName || defaultB.currentModule || '',
+                  }
+            );
+          }
+        }
+      } catch (err) { }
+    }
     fetchSessions();
     fetchTrainers();
     fetchNotes();
+    fetchBatches();
   }, [apiBase, activeNav]);
 
   const showToast = (msg) => {
@@ -2143,6 +2216,69 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                 </div>
               </div>
 
+              {/* Batch & Subject/Module Selectors */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-black text-slate-900">Target Online Batch</label>
+                  <select
+                    value={scheduleForm.batchId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      const picked = instituteBatches.find((b) => b.batchId === nextId);
+                      setScheduleForm((prev) => ({
+                        ...prev,
+                        batchId: nextId,
+                        batch: picked ? picked.batchName : 'Online Live Batch',
+                        moduleName: picked?.currentModule || prev.moduleName,
+                      }));
+                    }}
+                    className="w-full px-3 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#005FE6]"
+                  >
+                    <option value="">All Online Batches</option>
+                    {instituteBatches.map((b) => (
+                      <option key={b.batchId} value={b.batchId}>
+                        {b.batchName} ({b.mode})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-black text-slate-900">Subject / Module</label>
+                  <select
+                    value={scheduleForm.moduleName}
+                    onChange={(e) =>
+                      setScheduleForm((prev) => ({
+                        ...prev,
+                        moduleName: e.target.value,
+                        domain: e.target.value || prev.domain,
+                      }))
+                    }
+                    className="w-full px-3 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#005FE6]"
+                  >
+                    <option value="">Select Subject / Module</option>
+                    {Array.from(
+                      new Set([
+                        ...(instituteBatches.find((b) => b.batchId === scheduleForm.batchId)?.modules || []).map(
+                          (m) => m.name
+                        ),
+                        'Web Development',
+                        'SMM',
+                        'SEO',
+                        'Graphic Design',
+                        'Video Editing',
+                        'Performance Marketing',
+                        'AI Tools',
+                      ])
+                    ).map((mod) => (
+                      <option key={mod} value={mod}>
+                        {mod}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
               {/* Session Topic Title */}
               <div className="space-y-1.5">
                 <label className="text-xs font-black text-slate-900">
@@ -2152,7 +2288,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                   type="text"
                   value={scheduleForm.title}
                   onChange={(e) => setScheduleForm((prev) => ({ ...prev, title: e.target.value }))}
-                  placeholder="e.g. Meta Performance Max Ads & ROI"
+                  placeholder={scheduleForm.moduleName ? `e.g. ${scheduleForm.moduleName} Live Class` : 'e.g. Web Development Class'}
                   className="w-full px-4 py-3 rounded-2xl bg-slate-50 border border-slate-200 text-sm font-semibold text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#005FE6]"
                   autoFocus
                 />
@@ -2326,7 +2462,7 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
                   <FiClock size={17} />
                 </div>
                 <div className="min-w-0">
-                  <h3 className="text-base font-black text-slate-900 tracking-tight">Change Class Time</h3>
+                  <h3 className="text-base font-black text-slate-900 tracking-tight">Edit Class Details & Time</h3>
                   <p className="text-[11px] font-semibold text-slate-500 truncate">
                     {rescheduleModalSession.title} • {rescheduleModalSession.trainerName}
                   </p>
@@ -2342,6 +2478,96 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
             </div>
 
             <form onSubmit={handleSaveRescheduledTime} className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="text-xs font-black text-slate-900">Class Topic Title</label>
+                <input
+                  type="text"
+                  value={rescheduleForm.title}
+                  onChange={(e) => setRescheduleForm((prev) => ({ ...prev, title: e.target.value }))}
+                  placeholder="e.g. Web Development"
+                  className="w-full px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#005FE6]"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="space-y-1">
+                  <label className="text-xs font-black text-slate-900">Batch</label>
+                  <select
+                    value={rescheduleForm.batchId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      const picked = instituteBatches.find((b) => b.batchId === nextId);
+                      setRescheduleForm((prev) => ({
+                        ...prev,
+                        batchId: nextId,
+                        batch: picked ? picked.batchName : 'Online Live Batch',
+                      }));
+                    }}
+                    className="w-full px-3 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#005FE6]"
+                  >
+                    <option value="">All Online Batches</option>
+                    {instituteBatches.map((b) => (
+                      <option key={b.batchId} value={b.batchId}>
+                        {b.batchName} ({b.mode})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-black text-slate-900">Subject / Module</label>
+                  <select
+                    value={rescheduleForm.moduleName}
+                    onChange={(e) => setRescheduleForm((prev) => ({ ...prev, moduleName: e.target.value }))}
+                    className="w-full px-3 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#005FE6]"
+                  >
+                    <option value="">Auto from Title</option>
+                    {Array.from(
+                      new Set([
+                        ...(instituteBatches.find((b) => b.batchId === rescheduleForm.batchId)?.modules || []).map(
+                          (m) => m.name
+                        ),
+                        'Web Development',
+                        'SMM',
+                        'SEO',
+                        'Graphic Design',
+                        'Video Editing',
+                        'Performance Marketing',
+                        'AI Tools',
+                      ])
+                    ).map((mod) => (
+                      <option key={mod} value={mod}>
+                        {mod}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-black text-slate-900">Assigned Trainer</label>
+                <select
+                  value={rescheduleForm.trainerId}
+                  onChange={(e) => {
+                    const trn = facultyTrainers.find((t) => t.trainerId === e.target.value);
+                    if (trn) {
+                      setRescheduleForm((prev) => ({
+                        ...prev,
+                        trainerId: trn.trainerId,
+                        trainerName: trn.name,
+                        trainerAvatar: trn.avatar,
+                      }));
+                    }
+                  }}
+                  className="w-full px-3 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#005FE6]"
+                >
+                  {facultyTrainers.map((trn) => (
+                    <option key={trn.trainerId} value={trn.trainerId}>
+                      {trn.name} ({trn.shortRole})
+                    </option>
+                  ))}
+                </select>
+              </div>
               <div className="grid grid-cols-3 gap-2">
                 <div className="space-y-1">
                   <label className="text-xs font-black text-slate-900">Day</label>

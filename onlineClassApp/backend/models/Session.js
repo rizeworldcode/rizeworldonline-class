@@ -23,9 +23,17 @@ const sessionSchema = new mongoose.Schema(
       type: String,
       default: '/assets/trainer_avatar.jpg',
     },
+    batchId: {
+      type: String,
+      default: '',
+    },
     batch: {
       type: String,
       default: 'AI & Digital Marketing',
+    },
+    moduleName: {
+      type: String,
+      default: '',
     },
     domain: {
       type: String,

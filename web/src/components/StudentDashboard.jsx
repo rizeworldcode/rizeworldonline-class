@@ -295,7 +295,9 @@ export default function StudentDashboard({
   const fetchServerSessions = async (host = apiBase) => {
     if (!host) return;
     try {
-      const res = await fetch(`${host}/api/sessions`);
+      const sid = encodeURIComponent(String(user?.instituteId || '').trim());
+      const sessionsUrl = sid ? `${host}/api/sessions?studentId=${sid}` : `${host}/api/sessions`;
+      const res = await fetch(sessionsUrl);
       if (res.ok) {
         const data = await res.json();
         if (data.success) {
@@ -303,6 +305,10 @@ export default function StudentDashboard({
           setUpcomingSessionsData(
             Array.isArray(data.upcomingSessions) ? data.upcomingSessions : []
           );
+          if (!data.liveSession) {
+            if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+            setJoinRequestState('idle');
+          }
         }
       }
     } catch (e) {}
@@ -331,7 +337,7 @@ export default function StudentDashboard({
       clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [apiBase, activeTab]);
+  }, [apiBase, activeTab, user?.instituteId]);
 
   // Real-time Socket.IO connection for Student Join Request approval & live class sync
   useEffect(() => {
@@ -353,13 +359,8 @@ export default function StudentDashboard({
       });
     });
 
-    socket.on('sessions_updated', ({ liveSession: nextLive, upcomingSessions: nextUpcoming }) => {
-      setLiveSessionData(nextLive || null);
-      setUpcomingSessionsData(Array.isArray(nextUpcoming) ? nextUpcoming : []);
-      if (!nextLive) {
-        if (pollTimerRef.current) clearInterval(pollTimerRef.current);
-        setJoinRequestState('idle');
-      }
+    socket.on('sessions_updated', () => {
+      fetchServerSessions(apiBase);
     });
 
     socket.on('notes_updated', () => {
@@ -466,7 +467,24 @@ export default function StudentDashboard({
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ studentId, studentName, batch, sessionId: sId, roomId: sId }),
-    }).catch(() => {});
+    })
+      .then(async (r) => {
+        if (r.status === 403) {
+          const d = await r.json().catch(() => ({}));
+          if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+          setJoinRequestState('idle');
+          if (d?.message) {
+            try { sessionStorage.setItem('rizeworld_auth_notice', d.message); } catch (err) {}
+          }
+          if (d?.code === 'ONLINE_BATCH_REQUIRED' && onLogout) {
+            onLogout();
+          } else {
+            setDownloadToast(d?.message || 'Only Online Batch students can join online live classes.');
+            setTimeout(() => setDownloadToast(null), 4000);
+          }
+        }
+      })
+      .catch(() => {});
 
     if (pollTimerRef.current) clearInterval(pollTimerRef.current);
     pollTimerRef.current = setInterval(async () => {

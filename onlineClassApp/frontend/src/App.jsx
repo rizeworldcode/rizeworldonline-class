@@ -28,12 +28,37 @@ export default function App() {
         });
         const data = await res.json();
         if (!cancelled && res.ok && data.success && data.user) {
+          if (
+            data.user.role === 'student' &&
+            (data.user.isOnlineStudent === false ||
+              (data.user.batchMode && String(data.user.batchMode).trim().toLowerCase() !== 'online'))
+          ) {
+            try {
+              sessionStorage.setItem(
+                'rizeworld_auth_notice',
+                'Access denied: Only Online Batch students can login.'
+              );
+            } catch (err) {}
+            localStorage.removeItem('rizeworld_token');
+            localStorage.removeItem('rizeworld_user');
+            setAuthData(null);
+            setActiveLiveSession(null);
+            return;
+          }
           localStorage.setItem('rizeworld_user', JSON.stringify(data.user));
           setAuthData((prev) => {
             if (!prev) return prev;
             if (JSON.stringify(prev.user) === JSON.stringify(data.user)) return prev;
             return { ...prev, user: data.user };
           });
+        } else if (!cancelled && (res.status === 401 || res.status === 403 || data?.code === 'ONLINE_BATCH_REQUIRED')) {
+          if (data?.message) {
+            try { sessionStorage.setItem('rizeworld_auth_notice', data.message); } catch (err) {}
+          }
+          localStorage.removeItem('rizeworld_token');
+          localStorage.removeItem('rizeworld_user');
+          setAuthData(null);
+          setActiveLiveSession(null);
         }
       } catch (e) {}
     };

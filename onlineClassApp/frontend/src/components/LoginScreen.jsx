@@ -18,7 +18,15 @@ export default function LoginScreen({ onLoginSuccess }) {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState(() => {
+    try {
+      const msg = sessionStorage.getItem('rizeworld_auth_notice') || '';
+      if (msg) sessionStorage.removeItem('rizeworld_auth_notice');
+      return msg;
+    } catch (e) {
+      return '';
+    }
+  });
   const [apiBase, setApiBase] = useState(getInitialApiBase());
 
   useEffect(() => {
@@ -53,6 +61,14 @@ export default function LoginScreen({ onLoginSuccess }) {
 
       if (!response.ok || !data.success) {
         setErrorMsg(data.message || 'Invalid credentials. Please verify your ID & password.');
+      } else if (
+        data?.user?.role === 'student' &&
+        (data.user.isOnlineStudent === false ||
+          (data.user.batchMode && String(data.user.batchMode).trim().toLowerCase() !== 'online'))
+      ) {
+        setErrorMsg(
+          `Access denied: "${data.user.batch || 'Your batch'}" is not an Online Batch. Only Online Batch students can login.`
+        );
       } else {
         onLoginSuccess(data);
       }

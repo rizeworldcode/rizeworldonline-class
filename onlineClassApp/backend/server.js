@@ -207,6 +207,91 @@ async function verifyPasswordFlexible(rawPassword, storedHashOrPlain, optionalPl
   return pwd === candidate;
 }
 
+const INACTIVE_BATCH_STUDENT_STATUSES = new Set([
+  'inactive',
+  'removed',
+  'suspended',
+  'deleted',
+  'dropped',
+  'blocked',
+]);
+
+function findStudentBatchEntries(studentObj, batches = []) {
+  const sid = String(studentObj?.student_ID || studentObj?.instituteId || '').trim().toUpperCase();
+  const objId = String(studentObj?._id || studentObj?.id || '').trim();
+  const matches = [];
+  for (const b of batches || []) {
+    if (!b || !Array.isArray(b.students)) continue;
+    const entry = b.students.find((item) => {
+      if (item && typeof item === 'object') {
+        const itemSid = String(item.student_id || item.student_ID || item.instituteId || '')
+          .trim()
+          .toUpperCase();
+        const itemObjId = String(item._id || item.id || '').trim();
+        return (sid && itemSid === sid) || (objId && itemObjId === objId);
+      }
+      const raw = String(item || '').trim();
+      return (objId && raw === objId) || (sid && raw.toUpperCase() === sid);
+    });
+    if (!entry) continue;
+    const entryStatus =
+      entry && typeof entry === 'object' ? String(entry.status || '').trim().toLowerCase() : '';
+    if (entryStatus && INACTIVE_BATCH_STUDENT_STATUSES.has(entryStatus)) continue;
+    matches.push(b);
+  }
+  return matches;
+}
+
+function isBatchOnlineMode(batch) {
+  if (!batch) return false;
+  const mode = String(batch.mode || '').trim().toLowerCase();
+  const bStatus = String(batch.status || '').trim().toLowerCase();
+  if (mode !== 'online') return false;
+  if (bStatus === 'cancelled' || bStatus === 'deleted' || bStatus === 'archived') return false;
+  return true;
+}
+
+function getStudentOnlineRestrictionMessage(studentObj, batches = []) {
+  const matchedBatches = findStudentBatchEntries(studentObj, batches);
+  const offlineBatch = matchedBatches[0] || null;
+  if (offlineBatch) {
+    return `Access denied: "${offlineBatch.batch_name || 'Your batch'}" is an ${offlineBatch.mode || 'Offline'} batch. Only Online Batch students can login and join online classes.`;
+  }
+  return 'Access denied: Only students assigned to an Online Batch in RizeWorld Admin Panel can login and join online classes.';
+}
+
+async function verifyStudentOnlineAccess(studentId) {
+  if (!isAuthMongoConnected || !authModels) {
+    return {
+      allowed: false,
+      reason: 'Institute student database is currently connecting. Please try again in a moment.',
+    };
+  }
+  const cleanId = String(studentId || '').trim();
+  if (!cleanId) {
+    return { allowed: false, reason: 'Student ID is required.' };
+  }
+  const [studentDoc, batches] = await Promise.all([
+    findExternalStudentDoc(cleanId),
+    authModels.ExternalBatch.find().lean().catch(() => []),
+  ]);
+  if (!studentDoc) {
+    return {
+      allowed: false,
+      reason: `Access denied: Student "${cleanId.toUpperCase()}" is not enrolled in any Online Batch.`,
+    };
+  }
+  const matchedBatches = findStudentBatchEntries(studentDoc, batches);
+  const onlineBatch = matchedBatches.find(isBatchOnlineMode) || null;
+  if (!onlineBatch) {
+    return {
+      allowed: false,
+      reason: getStudentOnlineRestrictionMessage(studentDoc, batches),
+    };
+  }
+  return { allowed: true, studentDoc, onlineBatch, batches };
+}
+
 function formatExternalStudentUser(doc, batches = []) {
   const studentObj = typeof doc.toObject === 'function' ? doc.toObject() : doc;
   const admissions = Array.isArray(studentObj.admissions) ? studentObj.admissions : [];
@@ -232,15 +317,9 @@ function formatExternalStudentUser(doc, batches = []) {
       : studentObj.pending_fee || 0;
   const feesStatus = latestAdmission?.feesStatus || studentObj.status || 'Pending';
 
-  const matchedBatch = (batches || []).find(
-    (b) =>
-      Array.isArray(b.students) &&
-      b.students.some(
-        (sid) =>
-          String(sid) === String(studentObj._id) ||
-          String(sid).toUpperCase() === String(studentObj.student_ID || '').toUpperCase()
-      )
-  );
+  const matchedBatches = findStudentBatchEntries(studentObj, batches);
+  const onlineBatch = matchedBatches.find(isBatchOnlineMode) || null;
+  const matchedBatch = onlineBatch || matchedBatches[0] || null;
 
   const certificates = [
     ...(Array.isArray(studentObj.certificates) ? studentObj.certificates : []),
@@ -261,6 +340,8 @@ function formatExternalStudentUser(doc, batches = []) {
       ? `${matchedBatch.batch_name || matchedBatch.course_name}${matchedBatch.timing ? ' • ' + matchedBatch.timing : ''}`
       : courses.join(', ') || 'AI & Digital Marketing',
     batchId: matchedBatch?.batch_id || '',
+    batchMode: matchedBatch?.mode || '',
+    isOnlineStudent: Boolean(onlineBatch),
     trainerName: matchedBatch?.trainer_name || '',
     totalFee,
     totalPaidFee,
@@ -519,7 +600,147 @@ function normalizeDynamicSession(rawDoc, todayKey, tomorrowKey) {
   return s;
 }
 
-async function getActiveSessionsPayload() {
+const GENERIC_CLASS_TITLES = new Set([
+  'live class session',
+  'live institute class',
+  'online class',
+  'live class',
+  'class session',
+  'study material',
+]);
+
+function normalizeModuleTopic(rawValue) {
+  const clean = String(rawValue || '')
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9\s]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean || GENERIC_CLASS_TITLES.has(clean)) return '';
+
+  if (
+    /\b(web|website|html|css|javascript|react|mern|node|frontend|backend|fullstack|full stack|wordpress|php)\b/.test(
+      clean
+    )
+  ) {
+    return 'web-development';
+  }
+  if (/\b(smm|social media|instagram|facebook|reels|content creation)\b/.test(clean)) {
+    return 'smm';
+  }
+  if (/\b(seo|search engine|backlink|keyword|analytics|search console)\b/.test(clean)) {
+    return 'seo';
+  }
+  if (
+    /\b(graphic|graphics|photoshop|illustrator|corel|coreldraw|canva|figma|ui ux|uiux|branding)\b/.test(
+      clean
+    )
+  ) {
+    return 'graphic-design';
+  }
+  if (/\b(video|editing|premiere|after effects|capcut|davinci|motion)\b/.test(clean)) {
+    return 'video-editing';
+  }
+  if (/\b(ppc|ads|google ads|meta ads|performance marketing|media buying)\b/.test(clean)) {
+    return 'performance-marketing';
+  }
+  if (/\b(portfolio|ai tools|chatgpt|automation|prompt)\b/.test(clean)) {
+    return 'ai-tools';
+  }
+  return clean;
+}
+
+function getBatchRunningModules(batch) {
+  if (!batch) return [];
+  const running = [];
+  if (Array.isArray(batch.modules)) {
+    for (const m of batch.modules) {
+      if (!m || !m.module_name) continue;
+      if (String(m.status || '').trim().toLowerCase() === 'running') {
+        running.push(String(m.module_name).trim());
+      }
+    }
+  }
+  if (batch.current_module) {
+    const cm = String(batch.current_module).trim();
+    if (cm && !running.some((r) => r.toLowerCase() === cm.toLowerCase())) {
+      running.push(cm);
+    }
+  }
+  return running;
+}
+
+function extractSessionModuleKey(session) {
+  if (!session) return '';
+  if (session.moduleName) {
+    const k = normalizeModuleTopic(session.moduleName);
+    if (k) return k;
+  }
+  if (session.title) {
+    const k = normalizeModuleTopic(session.title);
+    if (k) return k;
+  }
+  if (session.domain) {
+    const d = String(session.domain).trim().toLowerCase();
+    if (d && d !== 'marketing' && d !== 'general') {
+      const k = normalizeModuleTopic(session.domain);
+      if (k) return k;
+    }
+  }
+  return '';
+}
+
+function filterSessionsForStudent(activeSessions = [], studentDoc = null, batches = []) {
+  if (!studentDoc) return activeSessions;
+  const matchedBatches = findStudentBatchEntries(studentDoc, batches);
+  const onlineBatches = matchedBatches.filter(isBatchOnlineMode);
+  if (onlineBatches.length === 0) return [];
+
+  const onlineBatchIds = new Set(
+    onlineBatches.map((b) => String(b.batch_id || b._id || '').trim().toUpperCase()).filter(Boolean)
+  );
+  const onlineBatchNames = new Set(
+    onlineBatches.map((b) => String(b.batch_name || '').trim().toLowerCase()).filter(Boolean)
+  );
+
+  const activeModuleKeys = new Set();
+  for (const b of onlineBatches) {
+    for (const modName of getBatchRunningModules(b)) {
+      const key = normalizeModuleTopic(modName);
+      if (key) activeModuleKeys.add(key);
+    }
+  }
+
+  return activeSessions.filter((s) => {
+    const sBatchId = String(s.batchId || '').trim().toUpperCase();
+    if (sBatchId && !onlineBatchIds.has(sBatchId)) {
+      return false;
+    }
+
+    if (!sBatchId && s.batch) {
+      const sBatchLower = String(s.batch).trim().toLowerCase();
+      const mentionsKnownBatch = (batches || []).some((b) => {
+        const bName = String(b?.batch_name || '').trim().toLowerCase();
+        const bId = String(b?.batch_id || '').trim().toLowerCase();
+        return (bName && sBatchLower === bName) || (bId && sBatchLower === bId);
+      });
+      if (mentionsKnownBatch && !onlineBatchNames.has(sBatchLower)) {
+        return false;
+      }
+    }
+
+    if (activeModuleKeys.size > 0) {
+      const sModuleKey = extractSessionModuleKey(s);
+      if (sModuleKey && !activeModuleKeys.has(sModuleKey)) {
+        return false;
+      }
+    }
+
+    return true;
+  });
+}
+
+async function getActiveSessionsPayload(studentDoc = null, batches = []) {
   const rawList = isMongoConnected
     ? await Session.find().sort({ updatedAt: -1, createdAt: -1 }).lean()
     : [...memorySessions].sort(
@@ -533,9 +754,10 @@ async function getActiveSessionsPayload() {
     .map((doc) => normalizeDynamicSession(doc, todayKey, tomorrowKey))
     .filter(Boolean);
 
-  const liveSession = active.find((s) => s.status === 'live') || null;
-  const upcomingSessions = active.filter((s) => s.status === 'upcoming');
-  return { liveSession, upcomingSessions, allActive: active };
+  const scoped = studentDoc ? filterSessionsForStudent(active, studentDoc, batches) : active;
+  const liveSession = scoped.find((s) => s.status === 'live') || null;
+  const upcomingSessions = scoped.filter((s) => s.status === 'upcoming');
+  return { liveSession, upcomingSessions, allActive: scoped };
 }
 
 async function initStore() {
@@ -847,6 +1069,13 @@ app.post('/api/auth/login', async (req, res) => {
           }
 
           const formattedUser = formatExternalStudentUser(studentDoc, batches);
+          if (!formattedUser.isOnlineStudent) {
+            return res.status(403).json({
+              success: false,
+              code: 'ONLINE_BATCH_REQUIRED',
+              message: getStudentOnlineRestrictionMessage(studentDoc, batches),
+            });
+          }
           const token = jwt.sign(
             {
               id: formattedUser.id,
@@ -945,6 +1174,12 @@ app.post('/api/auth/login', async (req, res) => {
           });
         }
       }
+    } else if (!role || role === 'student') {
+      return res.status(503).json({
+        success: false,
+        code: 'ONLINE_BATCH_REQUIRED',
+        message: 'Institute student verification database is connecting. Please try again in a moment.',
+      });
     }
 
     // 2. Classroom User / fallback lookup (only reached if Auth DB is offline or Techer collection has 0 trainers yet)
@@ -979,6 +1214,14 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(403).json({
         success: false,
         message: `ID "${normalizedId}" is registered as a ${user.role.toUpperCase()}, not a ${role.toUpperCase()}. Please switch the role tab above.`,
+      });
+    }
+
+    if (user.role === 'student') {
+      return res.status(403).json({
+        success: false,
+        code: 'ONLINE_BATCH_REQUIRED',
+        message: 'Access denied: Only Online Batch students registered in RizeWorld Admin Panel can login.',
       });
     }
 
@@ -1048,14 +1291,33 @@ app.get('/api/auth/me', async (req, res) => {
       if (role === 'student') {
         const studentDoc = await findExternalStudentDoc(id);
         if (studentDoc) {
-          return res.json({ success: true, user: formatExternalStudentUser(studentDoc, batches) });
+          const formattedUser = formatExternalStudentUser(studentDoc, batches);
+          if (!formattedUser.isOnlineStudent) {
+            return res.status(403).json({
+              success: false,
+              code: 'ONLINE_BATCH_REQUIRED',
+              message: getStudentOnlineRestrictionMessage(studentDoc, batches),
+            });
+          }
+          return res.json({ success: true, user: formattedUser });
         }
+        return res.status(403).json({
+          success: false,
+          code: 'ONLINE_BATCH_REQUIRED',
+          message: 'Access denied: Only Online Batch students can access this portal.',
+        });
       } else if (role === 'trainer') {
         const techerDoc = await findExternalTecherDoc(id);
         if (techerDoc && techerDoc.is_active !== false) {
           return res.json({ success: true, user: formatExternalTecherUser(techerDoc, batches) });
         }
       }
+    } else if (role === 'student') {
+      return res.status(503).json({
+        success: false,
+        code: 'ONLINE_BATCH_REQUIRED',
+        message: 'Institute student verification database is connecting. Please try again.',
+      });
     }
 
     if (isMongoConnected) {
@@ -1251,9 +1513,88 @@ app.get('/api/trainers', async (req, res) => {
   }
 });
 
-// GET /api/sessions - Get current running live session and active recurring upcoming sessions
+// GET /api/batches - Active institute batches & modules from Auth MongoDB (Online batches prioritized)
+app.get('/api/batches', async (req, res) => {
+  try {
+    if (!isAuthMongoConnected || !authModels) {
+      return res.json({ success: true, batches: [] });
+    }
+    const docs = await authModels.ExternalBatch.find().lean().catch(() => []);
+    const formatted = (docs || [])
+      .filter((b) => {
+        const st = String(b?.status || '').trim().toLowerCase();
+        return st !== 'cancelled' && st !== 'deleted' && st !== 'archived';
+      })
+      .map((b) => {
+        const runningMods = getBatchRunningModules(b);
+        return {
+          batchId: String(b.batch_id || b._id || '').trim(),
+          batchName: b.batch_name || b.batch_id || 'Institute Batch',
+          courseName: b.course_name || '',
+          mode: b.mode || 'Offline',
+          isOnline: isBatchOnlineMode(b),
+          status: b.status || '',
+          trainerName: b.trainer_name || '',
+          currentModule: b.current_module || runningMods[0] || '',
+          modules: (Array.isArray(b.modules) ? b.modules : [])
+            .filter((m) => m && m.module_name)
+            .map((m) => ({
+              name: String(m.module_name).trim(),
+              trainerName: m.trainer_name || '',
+              status: m.status || '',
+            })),
+          studentCount: Array.isArray(b.students) ? b.students.length : 0,
+        };
+      })
+      .sort((a, b) => Number(b.isOnline) - Number(a.isOnline));
+
+    return res.json({ success: true, batches: formatted });
+  } catch (err) {
+    console.error('Fetch batches error:', err);
+    return res.status(500).json({ success: false, message: 'Failed to load batches.' });
+  }
+});
+
+// GET /api/sessions - Get current running live session and active recurring upcoming sessions (optionally filtered by studentId)
 app.get('/api/sessions', async (req, res) => {
   try {
+    const cleanStudentId = String(req.query?.studentId || '').trim();
+    if (cleanStudentId) {
+      if (!isAuthMongoConnected || !authModels) {
+        return res.json({
+          success: true,
+          liveSession: null,
+          upcomingSessions: [],
+          filteredForStudent: true,
+        });
+      }
+      const [studentDoc, batches] = await Promise.all([
+        findExternalStudentDoc(cleanStudentId),
+        authModels.ExternalBatch.find().lean().catch(() => []),
+      ]);
+      if (!studentDoc) {
+        return res.json({
+          success: true,
+          liveSession: null,
+          upcomingSessions: [],
+          filteredForStudent: true,
+        });
+      }
+      const { liveSession, upcomingSessions } = await getActiveSessionsPayload(studentDoc, batches);
+      const matchedOnline = findStudentBatchEntries(studentDoc, batches).filter(isBatchOnlineMode);
+      return res.json({
+        success: true,
+        liveSession,
+        upcomingSessions,
+        filteredForStudent: true,
+        activeBatches: matchedOnline.map((b) => ({
+          batchId: b.batch_id || '',
+          batchName: b.batch_name || '',
+          runningModules: getBatchRunningModules(b),
+        })),
+      });
+    }
+
     const { liveSession, upcomingSessions } = await getActiveSessionsPayload();
 
     return res.json({
@@ -1275,6 +1616,14 @@ app.put('/api/sessions/:sessionId/reschedule', async (req, res) => {
   try {
     const { sessionId } = req.params;
     const {
+      title,
+      trainerId,
+      trainerName,
+      trainerAvatar,
+      batchId,
+      batch,
+      moduleName,
+      domain,
       timeSlot,
       dayCategory,
       countdownBadge,
@@ -1285,6 +1634,12 @@ app.put('/api/sessions/:sessionId/reschedule', async (req, res) => {
       dailyTimeRange,
       bannerImage,
     } = req.body;
+
+    const cleanTitle = typeof title === 'string' ? title.trim() : '';
+    const cleanBatchId = typeof batchId === 'string' ? batchId.trim() : undefined;
+    const cleanBatch = typeof batch === 'string' ? batch.trim() : undefined;
+    const cleanModuleName = typeof moduleName === 'string' ? moduleName.trim() : undefined;
+    const cleanDomain = typeof domain === 'string' ? domain.trim() : undefined;
 
     const cleanRange =
       dailyTimeRange ||
@@ -1317,6 +1672,14 @@ app.put('/api/sessions/:sessionId/reschedule', async (req, res) => {
       target = await Session.findOneAndUpdate(
         { sessionId },
         {
+          ...(cleanTitle && { title: cleanTitle }),
+          ...(trainerId && { trainerId }),
+          ...(trainerName && { trainerName }),
+          ...(typeof trainerAvatar === 'string' && trainerAvatar && { trainerAvatar }),
+          ...(cleanBatchId !== undefined && { batchId: cleanBatchId }),
+          ...(cleanBatch && { batch: cleanBatch }),
+          ...(cleanModuleName !== undefined && { moduleName: cleanModuleName }),
+          ...(cleanDomain && { domain: cleanDomain }),
           ...(timeSlot && { timeSlot }),
           ...(dayCategory && { dayCategory }),
           ...(countdownBadge && { countdownBadge }),
@@ -1332,6 +1695,14 @@ app.put('/api/sessions/:sessionId/reschedule', async (req, res) => {
     } else {
       target = memorySessions.find((s) => s.sessionId === sessionId);
       if (target) {
+        if (cleanTitle) target.title = cleanTitle;
+        if (trainerId) target.trainerId = trainerId;
+        if (trainerName) target.trainerName = trainerName;
+        if (trainerAvatar) target.trainerAvatar = trainerAvatar;
+        if (cleanBatchId !== undefined) target.batchId = cleanBatchId;
+        if (cleanBatch) target.batch = cleanBatch;
+        if (cleanModuleName !== undefined) target.moduleName = cleanModuleName;
+        if (cleanDomain) target.domain = cleanDomain;
         if (timeSlot) target.timeSlot = timeSlot;
         if (dayCategory) target.dayCategory = dayCategory;
         if (countdownBadge) target.countdownBadge = countdownBadge;
@@ -1413,7 +1784,9 @@ app.post('/api/sessions/:sessionId/toggle-live', async (req, res) => {
       trainerId,
       trainerName,
       trainerAvatar,
+      batchId,
       batch,
+      moduleName,
       domain,
       dayCategory,
       timeSlot,
@@ -1436,6 +1809,11 @@ app.post('/api/sessions/:sessionId/toggle-live', async (req, res) => {
           target.status = 'live';
           target.countdownBadge = 'LIVE NOW';
           target.startedAgo = 'Live Now';
+          if (title) target.title = title;
+          if (batchId) target.batchId = batchId;
+          if (batch) target.batch = batch;
+          if (moduleName) target.moduleName = moduleName;
+          if (domain) target.domain = domain;
           await target.save();
         } else if (sessionId === 'SES-LIVE-101' && !target.startDate) {
           await Session.deleteOne({ sessionId });
@@ -1454,7 +1832,9 @@ app.post('/api/sessions/:sessionId/toggle-live', async (req, res) => {
           trainerId: trainerId || 'TR-101',
           trainerName: trainerName || 'Faculty Mentor',
           trainerAvatar: trainerAvatar || '/assets/trainer_avatar.jpg',
-          batch: batch || 'AI & Digital Marketing',
+          batchId: batchId || '',
+          batch: batch || 'Online Live Batch',
+          moduleName: moduleName || '',
           domain: domain || 'Marketing',
           status: 'live',
           dayCategory: dayCategory || 'today',
@@ -1523,7 +1903,9 @@ app.post('/api/sessions/create', async (req, res) => {
       trainerId,
       trainerName,
       trainerAvatar,
+      batchId,
       batch,
+      moduleName,
       domain,
       timeSlot,
       dayCategory,
@@ -1553,8 +1935,10 @@ app.post('/api/sessions/create', async (req, res) => {
       trainerId: trainerId || 'TR-101',
       trainerName: trainerName || 'Faculty Mentor',
       trainerAvatar: trainerAvatar || '/assets/trainer_avatar.jpg',
-      batch: batch || domain || 'AI & Digital Marketing',
-      domain: domain || 'Marketing',
+      batchId: batchId || '',
+      batch: batch || domain || 'Online Live Batch',
+      moduleName: moduleName || '',
+      domain: domain || moduleName || 'Marketing',
       status: 'upcoming',
       dayCategory: dayCategory || 'today',
       timeSlot: timeSlot || `${dayCategory === 'tomorrow' ? 'Tomorrow' : 'Today'} • ${cleanRange}`,
@@ -1718,6 +2102,14 @@ app.post('/api/sessions/:sessionId/join', async (req, res) => {
 
     const room = getOrCreateLiveRoom(sessionId);
     if (student && student.instituteId) {
+      const access = await verifyStudentOnlineAccess(student.instituteId);
+      if (!access.allowed) {
+        return res.status(403).json({
+          success: false,
+          code: 'ONLINE_BATCH_REQUIRED',
+          message: access.reason,
+        });
+      }
       delete room.rejectedStudents[student.instituteId];
       if (!room.approvedStudents[student.instituteId]) {
         const exists = room.pendingRequests.find((r) => r.instituteId === student.instituteId);
@@ -1812,40 +2204,53 @@ function broadcastPendingRequests(sessionId) {
 }
 
 // POST /api/sessions/:sessionId/request-join - HTTP REST Fallback for Join Request
-app.post('/api/sessions/:sessionId/request-join', (req, res) => {
-  const { sessionId } = req.params;
-  const student = req.body.student || req.body;
-  const studentId = student.studentId || student.instituteId || student.id;
-  const studentName = student.studentName || student.name || 'Student';
-  const batch = student.batch || 'AI & Digital Marketing';
+app.post('/api/sessions/:sessionId/request-join', async (req, res) => {
+  try {
+    const { sessionId } = req.params;
+    const student = req.body.student || req.body;
+    const studentId = student.studentId || student.instituteId || student.id;
+    const studentName = student.studentName || student.name || 'Student';
+    const batch = student.batch || 'AI & Digital Marketing';
 
-  if (!studentId) {
-    return res.status(400).json({ success: false, message: 'Missing student ID' });
-  }
+    if (!studentId) {
+      return res.status(400).json({ success: false, message: 'Missing student ID' });
+    }
 
-  const room = getOrCreateLiveRoom(sessionId);
-  delete room.rejectedStudents[studentId];
+    const access = await verifyStudentOnlineAccess(studentId);
+    if (!access.allowed) {
+      return res.status(403).json({
+        success: false,
+        code: 'ONLINE_BATCH_REQUIRED',
+        message: access.reason,
+      });
+    }
 
-  const existing = room.pendingRequests.find((r) => r.instituteId === studentId);
-  if (!existing) {
-    room.pendingRequests.push({
-      instituteId: studentId,
-      name: studentName,
-      batch: batch,
-      sessionId,
-      roomId: sessionId,
-      requestedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    const room = getOrCreateLiveRoom(sessionId);
+    delete room.rejectedStudents[studentId];
+
+    const existing = room.pendingRequests.find((r) => r.instituteId === studentId);
+    if (!existing) {
+      room.pendingRequests.push({
+        instituteId: studentId,
+        name: access.studentDoc?.student_name || studentName,
+        batch: access.onlineBatch?.batch_name || batch,
+        sessionId,
+        roomId: sessionId,
+        requestedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      });
+    }
+
+    console.log(`📥 [REST Join Request] Student ${studentName} (${studentId}) requested room ${sessionId}`);
+    broadcastPendingRequests(sessionId);
+
+    return res.json({
+      success: true,
+      status: room.approvedStudents[studentId] ? 'approved' : 'pending',
+      pendingRequests: room.pendingRequests,
     });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: 'Could not validate online student access' });
   }
-
-  console.log(`📥 [REST Join Request] Student ${studentName} (${studentId}) requested room ${sessionId}`);
-  broadcastPendingRequests(sessionId);
-
-  return res.json({
-    success: true,
-    status: room.approvedStudents[studentId] ? 'approved' : 'pending',
-    pendingRequests: room.pendingRequests,
-  });
 });
 
 // GET /api/sessions/:sessionId/join-requests - Fetch all pending join requests
@@ -2470,15 +2875,30 @@ app.get('/api/notes/:noteId/download', async (req, res) => {
 // ==========================================
 io.on('connection', (socket) => {
   // Join a live room
-  socket.on('join_class', ({ roomId, user }) => {
+  socket.on('join_class', async ({ roomId, user }) => {
+    const isTrainerUser =
+      (user && user.role && user.role.toLowerCase() === 'trainer') ||
+      (user && user.instituteId && String(user.instituteId).startsWith('RW-TRN'));
+
+    if (!isTrainerUser) {
+      const access = await verifyStudentOnlineAccess(user?.instituteId).catch(() => ({
+        allowed: false,
+        reason: 'Could not verify Online Batch enrollment.',
+      }));
+      if (!access.allowed) {
+        socket.emit('join_error', {
+          code: 'ONLINE_BATCH_REQUIRED',
+          message: access.reason,
+        });
+        return;
+      }
+    }
+
     socket.join(roomId);
     socket.roomId = roomId;
     socket.user = user;
 
     const room = getOrCreateLiveRoom(roomId);
-    const isTrainerUser =
-      (user && user.role && user.role.toLowerCase() === 'trainer') ||
-      (user && user.instituteId && String(user.instituteId).startsWith('RW-TRN'));
 
     if (isTrainerUser) {
       room.trainerSocketId = socket.id;
@@ -2562,7 +2982,7 @@ io.on('connection', (socket) => {
   });
 
   // Student clicks "Join Live Class Now" -> enters waiting room & sends real-time admission request to Trainer
-  const handleIncomingJoinRequest = (payload) => {
+  const handleIncomingJoinRequest = async (payload) => {
     const roomId = payload.roomId || payload.sessionId || 'SES-LIVE-101';
     const student = payload.student || payload;
     const studentId = student.instituteId || student.studentId || student.id;
@@ -2570,6 +2990,20 @@ io.on('connection', (socket) => {
     const batch = student.batch || 'AI & Digital Marketing';
 
     if (!roomId || !studentId) return;
+
+    const access = await verifyStudentOnlineAccess(studentId).catch(() => ({
+      allowed: false,
+      reason: 'Could not verify Online Batch enrollment.',
+    }));
+    if (!access.allowed) {
+      socket.emit('join_rejected', {
+        roomId,
+        studentId,
+        code: 'ONLINE_BATCH_REQUIRED',
+        message: access.reason,
+      });
+      return;
+    }
 
     socket.join(`${roomId}_waiting_${studentId}`);
     socket.join(`student_${studentId}`);

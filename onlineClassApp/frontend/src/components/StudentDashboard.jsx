@@ -1351,15 +1351,21 @@ export default function StudentDashboard({ user, onLogout, onJoinLive, onUpdateU
   }, []);
 
   useEffect(() => {
+    const sid = encodeURIComponent(String(user?.instituteId || '').trim());
+    const sessionsUrl = sid ? `${apiBase}/api/sessions?studentId=${sid}` : `${apiBase}/api/sessions`;
     async function fetchSessions() {
       try {
-        const res = await fetch(`${apiBase}/api/sessions`);
+        const res = await fetch(sessionsUrl);
         const data = await res.json();
         if (res.ok && data.success) {
           setLiveSession(data.liveSession || null);
           setBackendUpcomingSessions(
             Array.isArray(data.upcomingSessions) ? data.upcomingSessions : []
           );
+          if (!data.liveSession) {
+            if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+            setJoinRequestState('idle');
+          }
         }
       } catch (err) {}
     }
@@ -1387,7 +1393,7 @@ export default function StudentDashboard({ user, onLogout, onJoinLive, onUpdateU
       clearInterval(syncInterval);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [apiBase, activeNav]);
+  }, [apiBase, activeNav, user?.instituteId]);
 
   // Download Note to device
   const handleDownloadNoteToDevice = (note) => {
@@ -1495,13 +1501,23 @@ export default function StudentDashboard({ user, onLogout, onJoinLive, onUpdateU
       }
     });
 
-    socket.on('sessions_updated', ({ liveSession: nextLive, upcomingSessions: nextUpcoming }) => {
-      setLiveSession(nextLive || null);
-      setBackendUpcomingSessions(Array.isArray(nextUpcoming) ? nextUpcoming : []);
-      if (!nextLive) {
-        if (pollTimerRef.current) clearInterval(pollTimerRef.current);
-        setJoinRequestState('idle');
-      }
+    socket.on('sessions_updated', async () => {
+      try {
+        const sid = encodeURIComponent(String(user?.instituteId || '').trim());
+        const sessionsUrl = sid ? `${socketHost}/api/sessions?studentId=${sid}` : `${socketHost}/api/sessions`;
+        const resS = await fetch(sessionsUrl);
+        const dataS = await resS.json();
+        if (resS.ok && dataS.success) {
+          setLiveSession(dataS.liveSession || null);
+          setBackendUpcomingSessions(
+            Array.isArray(dataS.upcomingSessions) ? dataS.upcomingSessions : []
+          );
+          if (!dataS.liveSession) {
+            if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+            setJoinRequestState('idle');
+          }
+        }
+      } catch (e) {}
     });
 
     socket.on('notes_updated', async () => {
@@ -1558,7 +1574,23 @@ export default function StudentDashboard({ user, onLogout, onJoinLive, onUpdateU
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ studentId, studentName, batch, sessionId: sId, roomId: sId }),
-    }).catch(() => {});
+    })
+      .then(async (r) => {
+        if (r.status === 403) {
+          const d = await r.json().catch(() => ({}));
+          if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+          setJoinRequestState('idle');
+          if (d?.message) {
+            try { sessionStorage.setItem('rizeworld_auth_notice', d.message); } catch (err) {}
+          }
+          if (d?.code === 'ONLINE_BATCH_REQUIRED' && onLogout) {
+            onLogout();
+          } else {
+            alert(d?.message || 'Only Online Batch students can join online live classes.');
+          }
+        }
+      })
+      .catch(() => {});
 
     fetch(`${apiBase}/api/sessions/${sId}/join`, {
       method: 'POST',
