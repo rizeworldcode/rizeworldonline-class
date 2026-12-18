@@ -2913,6 +2913,11 @@ io.on('connection', (socket) => {
     const peerKey = normId(user && user.instituteId);
     if (peerKey) {
       socket.join(`${roomId}_peer_${peerKey}`);
+      // Notify existing peers AFTER targeted signaling room is guaranteed joined (prevents offer loss during async auth check)
+      socket.to(roomId).emit('webrtc_ready', {
+        peerId: peerKey,
+        role: isTrainerUser ? 'trainer' : (user.role || 'student'),
+      });
     }
     if (!isTrainerUser) {
       socket.join(`${roomId}_student_${user.instituteId}`);

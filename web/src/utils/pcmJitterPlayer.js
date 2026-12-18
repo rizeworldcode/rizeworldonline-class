@@ -61,8 +61,8 @@ class RzPcmPlayerProcessor extends AudioWorkletProcessor {
     let activeMix = 0;
     this.streams.forEach((s, key) => {
       if (!s.playing) {
-        const preSamples = Math.round(s.sr * (s.isMedia ? 0.14 : 0.06));
-        const flushTail = s.buffered >= Math.round(s.sr * 0.04) && (currentTime - s.lastRxTime > 0.16);
+        const preSamples = Math.round(s.sr * (s.isMedia ? 0.14 : 0.14));
+        const flushTail = s.buffered >= Math.round(s.sr * 0.04) && (currentTime - s.lastRxTime > 0.22);
         if (s.buffered >= preSamples || flushTail) {
           s.playing = true;
           s.fadeGain = 0;
@@ -70,7 +70,7 @@ class RzPcmPlayerProcessor extends AudioWorkletProcessor {
       }
 
       if (s.playing) {
-        const highWatermark = Math.round(s.sr * (s.isMedia ? 0.30 : 0.16));
+        const highWatermark = Math.round(s.sr * (s.isMedia ? 0.30 : 0.24));
         let step = s.sr / sampleRate;
         if (s.buffered > highWatermark) {
           step *= Math.min(1.035, 1.0 + (s.buffered - highWatermark) / (s.sr * 2.5));

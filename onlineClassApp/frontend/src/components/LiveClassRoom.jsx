@@ -855,23 +855,12 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       playbackCtxRef.current.resume().catch(() => {});
     }
     let stillBlocked = false;
-    rtcPeersRef.current.forEach((entry, peerIdUpper) => {
+    rtcPeersRef.current.forEach((entry) => {
       const el = entry?.remoteAudioEl;
       if (el && el.srcObject && el.paused) {
         el.play()
           .then(() => {
-            webrtcReceivingAudioPeersRef.current.add(peerIdUpper);
             setAudioAutoplayBlocked(false);
-            if (socketRef.current?.connected) {
-              socketRef.current.emit('webrtc_signal', {
-                roomId: session?.roomId || session?.sessionId || 'SES-LIVE-101',
-                toId: peerIdUpper,
-                fromId: String(user?.instituteId || (user?.role === 'trainer' ? 'RW-TRN-104' : 'RW-STU-2026')).trim().toUpperCase(),
-                fromRole: user?.role || 'student',
-                fromName: user?.name || 'Participant',
-                signal: { audioPlaybackReady: true },
-              });
-            }
           })
           .catch(() => {
             stillBlocked = true;
@@ -881,7 +870,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
     if (!stillBlocked) {
       setAudioAutoplayBlocked(false);
     }
-  }, [session?.roomId, session?.sessionId, user]);
+  }, []);
 
   useEffect(() => {
     const unlock = () => resumeAllClassAudio();
@@ -900,6 +889,10 @@ export default function LiveClassRoom({ user, session, onLeave }) {
   const closeRtcPeer = useCallback((peerIdUpper) => {
     const entry = rtcPeersRef.current.get(peerIdUpper);
     if (!entry) return;
+    if (entry.statsTimer) {
+      clearInterval(entry.statsTimer);
+      entry.statsTimer = null;
+    }
     try {
       entry.pc.onnegotiationneeded = null;
       entry.pc.onicecandidate = null;
@@ -1269,10 +1262,14 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         makingOffer: false,
         ignoreOffer: false,
         candidateQueue: [],
+        lastInboundBytes: 0,
+        lastBytesAt: 0,
+        confirmedRxReady: false,
+        statsTimer: null,
       };
       rtcPeersRef.current.set(remoteIdUpper, entry);
 
-      const notifyRemotePlaybackReady = () => {
+      const sendPlaybackReadySignal = (ready) => {
         if (socketRef.current?.connected) {
           socketRef.current.emit('webrtc_signal', {
             roomId,
@@ -1280,10 +1277,54 @@ export default function LiveClassRoom({ user, session, onLeave }) {
             fromId: myIdUpper,
             fromRole: myRoleStr,
             fromName: myDisplayName,
-            signal: { audioPlaybackReady: true },
+            signal: { audioPlaybackReady: Boolean(ready) },
           });
         }
       };
+
+      const clearConfirmedPlayback = () => {
+        webrtcReceivingAudioPeersRef.current.delete(remoteIdUpper);
+        if (entry.confirmedRxReady) {
+          entry.confirmedRxReady = false;
+          sendPlaybackReadySignal(false);
+        }
+      };
+
+      entry.statsTimer = setInterval(async () => {
+        const cs = pc.connectionState;
+        const ics = pc.iceConnectionState;
+        const connected = cs === 'connected' || ics === 'connected' || ics === 'completed';
+        if (!connected || !remoteAudioEl.srcObject || remoteAudioEl.paused) {
+          clearConfirmedPlayback();
+          return;
+        }
+        try {
+          const stats = await pc.getStats();
+          let inboundBytes = 0;
+          stats.forEach((report) => {
+            if (
+              report &&
+              report.type === 'inbound-rtp' &&
+              (report.kind === 'audio' || report.mediaType === 'audio')
+            ) {
+              inboundBytes += Number(report.bytesReceived || 0);
+            }
+          });
+          const now = Date.now();
+          if (inboundBytes > entry.lastInboundBytes && inboundBytes > 600) {
+            entry.lastInboundBytes = inboundBytes;
+            entry.lastBytesAt = now;
+            webrtcReceivingAudioPeersRef.current.add(remoteIdUpper);
+            if (!entry.confirmedRxReady) {
+              entry.confirmedRxReady = true;
+              sendPlaybackReadySignal(true);
+            }
+          } else if (entry.confirmedRxReady && entry.lastBytesAt > 0 && now - entry.lastBytesAt > 4500) {
+            // RTP stalled — revert cleanly to Socket PCM fallback
+            clearConfirmedPlayback();
+          }
+        } catch (e) {}
+      }, 1200);
 
       const syncConnState = () => {
         const cs = pc.connectionState;
@@ -1295,10 +1336,6 @@ export default function LiveClassRoom({ user, session, onLeave }) {
             rtcDisconnectTimersRef.current.delete(remoteIdUpper);
           }
           webrtcConnectedPeersRef.current.add(remoteIdUpper);
-          if (remoteAudioEl.srcObject && !remoteAudioEl.paused) {
-            webrtcReceivingAudioPeersRef.current.add(remoteIdUpper);
-            notifyRemotePlaybackReady();
-          }
         } else if (cs === 'failed' || cs === 'closed' || ics === 'failed' || ics === 'closed') {
           const dt = rtcDisconnectTimersRef.current.get(remoteIdUpper);
           if (dt) {
@@ -1306,7 +1343,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
             rtcDisconnectTimersRef.current.delete(remoteIdUpper);
           }
           webrtcConnectedPeersRef.current.delete(remoteIdUpper);
-          webrtcReceivingAudioPeersRef.current.delete(remoteIdUpper);
+          clearConfirmedPlayback();
           webrtcConfirmedRxPeersRef.current.delete(remoteIdUpper);
         } else if (cs === 'disconnected' || ics === 'disconnected') {
           if (!rtcDisconnectTimersRef.current.has(remoteIdUpper)) {
@@ -1314,7 +1351,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
               rtcDisconnectTimersRef.current.delete(remoteIdUpper);
               if (pc.connectionState !== 'connected' && pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed') {
                 webrtcConnectedPeersRef.current.delete(remoteIdUpper);
-                webrtcReceivingAudioPeersRef.current.delete(remoteIdUpper);
+                clearConfirmedPlayback();
                 webrtcConfirmedRxPeersRef.current.delete(remoteIdUpper);
               }
             }, 1500);
@@ -1335,12 +1372,10 @@ export default function LiveClassRoom({ user, session, onLeave }) {
           .play()
           .then(() => {
             setAudioAutoplayBlocked(false);
-            webrtcReceivingAudioPeersRef.current.add(remoteIdUpper);
-            notifyRemotePlaybackReady();
           })
           .catch(() => {
             setAudioAutoplayBlocked(true);
-            webrtcReceivingAudioPeersRef.current.delete(remoteIdUpper);
+            clearConfirmedPlayback();
           });
       };
 
@@ -1406,8 +1441,12 @@ export default function LiveClassRoom({ user, session, onLeave }) {
     socket.on('webrtc_signal', async ({ fromId, signal }) => {
       const remoteIdUpper = String(fromId || '').trim().toUpperCase();
       if (!remoteIdUpper || remoteIdUpper === myIdUpper || !signal) return;
-      if (signal.audioPlaybackReady) {
-        webrtcConfirmedRxPeersRef.current.add(remoteIdUpper);
+      if (typeof signal.audioPlaybackReady === 'boolean') {
+        if (signal.audioPlaybackReady) {
+          webrtcConfirmedRxPeersRef.current.add(remoteIdUpper);
+        } else {
+          webrtcConfirmedRxPeersRef.current.delete(remoteIdUpper);
+        }
         return;
       }
       const entry = ensureRtcPeer(remoteIdUpper, false);
@@ -2952,6 +2991,19 @@ export default function LiveClassRoom({ user, session, onLeave }) {
     }
 
     try {
+      const AudioCtxEarly = window.AudioContext || window.webkitAudioContext;
+      let preWarmedCtx = null;
+      if (AudioCtxEarly) {
+        try {
+          preWarmedCtx = new AudioCtxEarly({ sampleRate: 16000, latencyHint: 'interactive' });
+        } catch (e) {
+          preWarmedCtx = new AudioCtxEarly();
+        }
+        if (preWarmedCtx.state === 'suspended') {
+          preWarmedCtx.resume().catch(() => {});
+        }
+        audioContextRef.current = preWarmedCtx;
+      }
       if (window.AndroidNative?.ensurePermissions) {
         window.AndroidNative.ensurePermissions();
       }
@@ -2984,11 +3036,13 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       // Ultra-low-latency AudioWorklet PCM streaming on dedicated audio thread (no background-tab throttling)
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (AudioCtx) {
-        let audioCtx;
-        try {
-          audioCtx = new AudioCtx({ sampleRate: 16000, latencyHint: 'interactive' });
-        } catch (e) {
-          audioCtx = new AudioCtx();
+        let audioCtx = preWarmedCtx;
+        if (!audioCtx || audioCtx.state === 'closed') {
+          try {
+            audioCtx = new AudioCtx({ sampleRate: 16000, latencyHint: 'interactive' });
+          } catch (e) {
+            audioCtx = new AudioCtx();
+          }
         }
         if (audioCtx.state === 'suspended') {
           audioCtx.resume().catch(() => {});
@@ -3014,7 +3068,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         const rawRate = audioCtx.sampleRate || 16000;
         const stride = rawRate >= 44000 ? (rawRate >= 47000 ? 3 : 2) : 1;
         const targetRate = Math.round(rawRate / stride);
-        const workletFrameSize = Math.max(stride * 320, Math.round((rawRate * 0.08) / stride) * stride);
+        const workletFrameSize = Math.max(stride * 320, Math.round((rawRate * 0.04) / stride) * stride);
 
         const emitVoiceBuffer = (pcmBuffer, rate) => {
           if (!micStreamRef.current) return;
