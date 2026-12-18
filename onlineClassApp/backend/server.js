@@ -3554,7 +3554,20 @@ voiceNs.on('connection', (vSocket) => {
       return;
     }
     if (pcm) {
-      vSocket.to(rId).emit('pcm_audio', webrtcOwnerId ? { pcm, sr, senderId, webrtcOwnerId } : { pcm, sr, senderId });
+      const payload = webrtcOwnerId ? { pcm, sr, senderId, webrtcOwnerId } : { pcm, sr, senderId };
+      vSocket.to(rId).emit('pcm_audio', payload);
+      const mainRoomSids = io.sockets?.adapter?.rooms?.get(rId);
+      if (mainRoomSids && mainRoomSids.size > 0) {
+        for (const sid of mainRoomSids) {
+          const clientSock = io.sockets.sockets.get(sid);
+          if (!clientSock) continue;
+          const pk = normId(clientSock.user && clientSock.user.instituteId);
+          if (sKey && pk === sKey) continue;
+          if (!pk || !isVoiceUserActive(rId, pk)) {
+            clientSock.emit('pcm_audio', payload);
+          }
+        }
+      }
     }
   });
 
@@ -3566,7 +3579,20 @@ voiceNs.on('connection', (vSocket) => {
       return;
     }
     if (audio) {
-      vSocket.to(rId).emit('audio_chunk', { audio, senderId });
+      const payload = { audio, senderId };
+      vSocket.to(rId).emit('audio_chunk', payload);
+      const mainRoomSids = io.sockets?.adapter?.rooms?.get(rId);
+      if (mainRoomSids && mainRoomSids.size > 0) {
+        for (const sid of mainRoomSids) {
+          const clientSock = io.sockets.sockets.get(sid);
+          if (!clientSock) continue;
+          const pk = normId(clientSock.user && clientSock.user.instituteId);
+          if (sKey && pk === sKey) continue;
+          if (!pk || !isVoiceUserActive(rId, pk)) {
+            clientSock.emit('audio_chunk', payload);
+          }
+        }
+      }
     }
   });
 });

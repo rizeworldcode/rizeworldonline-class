@@ -527,6 +527,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
   const [remoteTrainerCameraOn, setRemoteTrainerCameraOn] = useState(false);
   const [remoteTrainerMicOn, setRemoteTrainerMicOn] = useState(false);
   const [mediaStatusMsg, setMediaStatusMsg] = useState('');
+  const [audioAutoplayBlocked, setAudioAutoplayBlocked] = useState(false);
 
   // Map of active student & trainer camera streams: { [senderId]: { id, name, role, frame, isCameraOn, isMicOn } }
   const [remoteCameras, setRemoteCameras] = useState({});
@@ -850,7 +851,56 @@ export default function LiveClassRoom({ user, session, onLeave }) {
   // Real-time WebRTC Audio (Opus + hardware AEC) Peer Registry + NAT/Emulator PCM fallback tracking
   const rtcPeersRef = useRef(new Map());
   const webrtcConnectedPeersRef = useRef(new Set());
+  const webrtcReceivingAudioPeersRef = useRef(new Set());
+  const webrtcConfirmedRxPeersRef = useRef(new Set());
   const remotePeerIdsRef = useRef(new Set());
+
+  const resumeAllClassAudio = useCallback(() => {
+    if (playbackCtxRef.current && playbackCtxRef.current.state === 'suspended') {
+      playbackCtxRef.current.resume().catch(() => { });
+    }
+    let stillBlocked = false;
+    rtcPeersRef.current.forEach((entry, peerIdUpper) => {
+      const el = entry?.remoteAudioEl;
+      if (el && el.srcObject && el.paused) {
+        el.play()
+          .then(() => {
+            webrtcReceivingAudioPeersRef.current.add(peerIdUpper);
+            setAudioAutoplayBlocked(false);
+            if (socketRef.current?.connected) {
+              socketRef.current.emit('webrtc_signal', {
+                roomId: session?.roomId || session?.sessionId || 'SES-LIVE-101',
+                toId: peerIdUpper,
+                fromId: String(user?.instituteId || (user?.role === 'trainer' ? 'RW-TRN-104' : 'RW-STU-2026')).trim().toUpperCase(),
+                fromRole: user?.role || 'student',
+                fromName: user?.name || 'Participant',
+                signal: { audioPlaybackReady: true },
+              });
+            }
+          })
+          .catch(() => {
+            stillBlocked = true;
+          });
+      }
+    });
+    if (!stillBlocked) {
+      setAudioAutoplayBlocked(false);
+    }
+  }, [session?.roomId, session?.sessionId, user]);
+
+  useEffect(() => {
+    const unlock = () => resumeAllClassAudio();
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('touchstart', unlock, { passive: true });
+    window.addEventListener('click', unlock, { passive: true });
+    window.addEventListener('keydown', unlock, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('touchstart', unlock);
+      window.removeEventListener('click', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, [resumeAllClassAudio]);
 
   const closeRtcPeer = useCallback((peerIdUpper) => {
     const entry = rtcPeersRef.current.get(peerIdUpper);
@@ -874,6 +924,8 @@ export default function LiveClassRoom({ user, session, onLeave }) {
     } catch (e) { }
     rtcPeersRef.current.delete(peerIdUpper);
     webrtcConnectedPeersRef.current.delete(peerIdUpper);
+    webrtcReceivingAudioPeersRef.current.delete(peerIdUpper);
+    webrtcConfirmedRxPeersRef.current.delete(peerIdUpper);
     nextAudioTimeBySenderRef.current.delete(peerIdUpper);
     lastAudioSeqBySenderRef.current.delete(peerIdUpper);
     const oldTimer = rtcDisconnectTimersRef.current.get(peerIdUpper);
@@ -886,6 +938,8 @@ export default function LiveClassRoom({ user, session, onLeave }) {
   const closeAllRtcPeers = useCallback(() => {
     Array.from(rtcPeersRef.current.keys()).forEach((k) => closeRtcPeer(k));
     remotePeerIdsRef.current.clear();
+    webrtcReceivingAudioPeersRef.current.clear();
+    webrtcConfirmedRxPeersRef.current.clear();
     nextAudioTimeBySenderRef.current.clear();
     lastAudioSeqBySenderRef.current.clear();
     rtcDisconnectTimersRef.current.forEach((t) => clearTimeout(t));
@@ -1199,7 +1253,9 @@ export default function LiveClassRoom({ user, session, onLeave }) {
     });
     if (activeRemoteIds.size === 0) return false;
     for (const pid of activeRemoteIds) {
-      if (!webrtcConnectedPeersRef.current.has(pid)) return true;
+      if (!webrtcConnectedPeersRef.current.has(pid) || !webrtcConfirmedRxPeersRef.current.has(pid)) {
+        return true;
+      }
     }
     return false;
   }, [user, isTrainer]);
@@ -1233,9 +1289,9 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       if (ownerUpper && ownerUpper === myId) return;
       // Never play Trainer's own system/media capture back on Trainer device (prevents infinite echo/surround loop)
       if (isTrainer && (sId === 'RW-MEDIA-AUDIO' || sId === 'RW-WEB-MEDIA-AUDIO' || sId === 'RW-SYSTEM-AUDIO')) return;
-      // Skip Socket PCM if WebRTC Opus audio is already live for this sender or WebRTC media owner (zero double-voice/surround)
-      if (sId && webrtcConnectedPeersRef.current.has(sId)) return;
-      if (ownerUpper && webrtcConnectedPeersRef.current.has(ownerUpper)) return;
+      // Skip Socket PCM ONLY if WebRTC Opus audio is genuinely connected and playing for this sender/owner
+      if (sId && webrtcConnectedPeersRef.current.has(sId) && webrtcReceivingAudioPeersRef.current.has(sId)) return;
+      if (ownerUpper && webrtcConnectedPeersRef.current.has(ownerUpper) && webrtcReceivingAudioPeersRef.current.has(ownerUpper)) return;
       if (pcm) {
         playPcmChunk(pcm, sr, sId || 'DEFAULT', seq);
       }
@@ -1246,7 +1302,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       const sId = String(senderId || '').trim().toUpperCase();
       if (sId && sId === myId) return;
       if (isTrainer && (sId === 'RW-MEDIA-AUDIO' || sId === 'RW-WEB-MEDIA-AUDIO' || sId === 'RW-SYSTEM-AUDIO')) return;
-      if (sId && webrtcConnectedPeersRef.current.has(sId)) return;
+      if (sId && webrtcConnectedPeersRef.current.has(sId) && webrtcReceivingAudioPeersRef.current.has(sId)) return;
       if (audio) {
         playAudioChunkFast(audio, sId || 'DEFAULT');
       }
@@ -1258,7 +1314,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
     const myIdUpper = String(myInstituteId || '').trim().toUpperCase();
     const myRoleStr = isTrainer ? 'trainer' : (user?.role || 'student');
 
-    const ensureRtcPeer = (remoteIdRaw) => {
+    const ensureRtcPeer = (remoteIdRaw, initiateAsOfferer = isTrainer) => {
       const remoteIdUpper = String(remoteIdRaw || '').trim().toUpperCase();
       if (!remoteIdUpper || remoteIdUpper === myIdUpper || typeof window.RTCPeerConnection === 'undefined') {
         return null;
@@ -1296,6 +1352,19 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       };
       rtcPeersRef.current.set(remoteIdUpper, entry);
 
+      const notifyRemotePlaybackReady = () => {
+        if (socketRef.current?.connected) {
+          socketRef.current.emit('webrtc_signal', {
+            roomId,
+            toId: remoteIdUpper,
+            fromId: myIdUpper,
+            fromRole: myRoleStr,
+            fromName: myDisplayName,
+            signal: { audioPlaybackReady: true },
+          });
+        }
+      };
+
       const syncConnState = () => {
         const cs = pc.connectionState;
         const ics = pc.iceConnectionState;
@@ -1306,6 +1375,10 @@ export default function LiveClassRoom({ user, session, onLeave }) {
             rtcDisconnectTimersRef.current.delete(remoteIdUpper);
           }
           webrtcConnectedPeersRef.current.add(remoteIdUpper);
+          if (remoteAudioEl.srcObject && !remoteAudioEl.paused) {
+            webrtcReceivingAudioPeersRef.current.add(remoteIdUpper);
+            notifyRemotePlaybackReady();
+          }
         } else if (cs === 'failed' || cs === 'closed' || ics === 'failed' || ics === 'closed') {
           const dt = rtcDisconnectTimersRef.current.get(remoteIdUpper);
           if (dt) {
@@ -1313,12 +1386,16 @@ export default function LiveClassRoom({ user, session, onLeave }) {
             rtcDisconnectTimersRef.current.delete(remoteIdUpper);
           }
           webrtcConnectedPeersRef.current.delete(remoteIdUpper);
+          webrtcReceivingAudioPeersRef.current.delete(remoteIdUpper);
+          webrtcConfirmedRxPeersRef.current.delete(remoteIdUpper);
         } else if (cs === 'disconnected' || ics === 'disconnected') {
           if (!rtcDisconnectTimersRef.current.has(remoteIdUpper)) {
             const dt = setTimeout(() => {
               rtcDisconnectTimersRef.current.delete(remoteIdUpper);
               if (pc.connectionState !== 'connected' && pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed') {
                 webrtcConnectedPeersRef.current.delete(remoteIdUpper);
+                webrtcReceivingAudioPeersRef.current.delete(remoteIdUpper);
+                webrtcConfirmedRxPeersRef.current.delete(remoteIdUpper);
               }
             }, 1500);
             rtcDisconnectTimersRef.current.set(remoteIdUpper, dt);
@@ -1333,8 +1410,18 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         const remoteStream = (ev.streams && ev.streams[0]) || new MediaStream([ev.track]);
         if (remoteAudioEl.srcObject !== remoteStream) {
           remoteAudioEl.srcObject = remoteStream;
-          remoteAudioEl.play().catch(() => { });
         }
+        remoteAudioEl
+          .play()
+          .then(() => {
+            setAudioAutoplayBlocked(false);
+            webrtcReceivingAudioPeersRef.current.add(remoteIdUpper);
+            notifyRemotePlaybackReady();
+          })
+          .catch(() => {
+            setAudioAutoplayBlocked(true);
+            webrtcReceivingAudioPeersRef.current.delete(remoteIdUpper);
+          });
       };
 
       pc.onicecandidate = (ev) => {
@@ -1370,14 +1457,16 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         }
       };
 
-      try {
-        const tx = pc.addTransceiver('audio', { direction: 'sendrecv' });
-        entry.audioSender = tx.sender;
-        const currentTrack = outgoingAudioTrackRef.current || micStreamRef.current?.getAudioTracks?.()[0] || null;
-        if (currentTrack) {
-          tx.sender.replaceTrack(currentTrack).catch(() => { });
-        }
-      } catch (e) { }
+      if (initiateAsOfferer) {
+        try {
+          const tx = pc.addTransceiver('audio', { direction: 'sendrecv' });
+          entry.audioSender = tx.sender;
+          const currentTrack = outgoingAudioTrackRef.current || micStreamRef.current?.getAudioTracks?.()[0] || null;
+          if (currentTrack) {
+            tx.sender.replaceTrack(currentTrack).catch(() => { });
+          }
+        } catch (e) { }
+      }
 
       return entry;
     };
@@ -1387,18 +1476,23 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       if (!pUpper || pUpper === myIdUpper) return;
       const peerIsTrainer = String(peerRole || '').toLowerCase() === 'trainer' || pUpper.startsWith('RW-TRN');
       if (isTrainer && !peerIsTrainer) {
-        ensureRtcPeer(pUpper);
+        ensureRtcPeer(pUpper, true);
       } else if (!isTrainer && peerIsTrainer) {
-        ensureRtcPeer(pUpper);
+        // Student records Trainer peer ID; Trainer initiates WebRTC offer to eliminate offer collision
+        remotePeerIdsRef.current.add(pUpper);
       }
     };
 
     socket.on('webrtc_signal', async ({ fromId, signal }) => {
       const remoteIdUpper = String(fromId || '').trim().toUpperCase();
       if (!remoteIdUpper || remoteIdUpper === myIdUpper || !signal) return;
-      const entry = ensureRtcPeer(remoteIdUpper);
+      if (signal.audioPlaybackReady) {
+        webrtcConfirmedRxPeersRef.current.add(remoteIdUpper);
+        return;
+      }
+      const entry = ensureRtcPeer(remoteIdUpper, false);
       if (!entry) return;
-      const isPolite = myIdUpper < remoteIdUpper;
+      const isPolite = !isTrainer || myIdUpper < remoteIdUpper;
 
       try {
         if (signal.description) {
@@ -1409,6 +1503,23 @@ export default function LiveClassRoom({ user, session, onLeave }) {
           if (entry.ignoreOffer) return;
 
           await entry.pc.setRemoteDescription(signal.description);
+          if (signal.description.type === 'offer') {
+            const tx =
+              entry.pc.getTransceivers().find(
+                (t) => t.receiver?.track?.kind === 'audio' || t.sender?.track?.kind === 'audio'
+              ) || entry.pc.getTransceivers()[0];
+            if (tx) {
+              entry.audioSender = tx.sender;
+              try {
+                tx.direction = 'sendrecv';
+              } catch (e) { }
+              const currentTrack =
+                outgoingAudioTrackRef.current || micStreamRef.current?.getAudioTracks?.()[0] || null;
+              if (currentTrack && tx.sender?.replaceTrack) {
+                await tx.sender.replaceTrack(currentTrack).catch(() => { });
+              }
+            }
+          }
           while (entry.candidateQueue.length > 0) {
             const c = entry.candidateQueue.shift();
             await entry.pc.addIceCandidate(c).catch(() => { });
@@ -1528,6 +1639,16 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       const myId = user?.instituteId || (isTrainer ? 'RW-TRN-104' : 'RW-STU-2026');
       if (data.instituteId && data.instituteId !== myId) {
         connectStarRtcPeer(data.instituteId, data.role);
+        if (isTrainer && (isMicOnRef.current || isCameraOnRef.current)) {
+          socket.emit('media_state', {
+            roomId,
+            isMicOn: isMicOnRef.current,
+            isCameraOn: isCameraOnRef.current,
+            senderId: myInstituteId,
+            senderRole: 'trainer',
+            senderName: myDisplayName,
+          });
+        }
         addClassAlert({
           type: 'join',
           name: data.name,
@@ -2919,8 +3040,8 @@ export default function LiveClassRoom({ user, session, onLeave }) {
                       const a = Math.abs(this.buf[k]);
                       if (a > maxAmp) maxAmp = a;
                     }
-                    active = maxAmp >= 0.0018 || (currentTime - this.lastSpeechAt <= 1.2);
-                    if (maxAmp >= 0.0018) this.lastSpeechAt = currentTime;
+                    active = maxAmp >= 0.0008 || (currentTime - this.lastSpeechAt <= 1.2);
+                    if (maxAmp >= 0.0008) this.lastSpeechAt = currentTime;
                   }
                   if (active) {
                     const outLen = Math.floor(this.frameSize / this.stride);
@@ -2982,7 +3103,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
             if (abs > maxAmp) maxAmp = abs;
           }
           const now = Date.now();
-          if (maxAmp >= 0.002) {
+          if (maxAmp >= 0.001) {
             lastSpeechAt = now;
           } else if (now - lastSpeechAt > 1200) {
             return;
@@ -3854,6 +3975,15 @@ export default function LiveClassRoom({ user, session, onLeave }) {
     return (
       <>
         {mountedHiddenCameraEl}
+        {audioAutoplayBlocked && (
+          <button
+            type="button"
+            onClick={resumeAllClassAudio}
+            className="fixed top-16 left-1/2 -translate-x-1/2 z-[80] px-4 py-2 rounded-full bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs shadow-2xl border-2 border-white animate-bounce cursor-pointer"
+          >
+            Tap here to enable Class Sound
+          </button>
+        )}
         <TrainerMeetStudio
           user={{ ...user, name: myDisplayName, avatarUrl: myAvatarUrl }}
           roomId={roomId}
@@ -3947,6 +4077,15 @@ export default function LiveClassRoom({ user, session, onLeave }) {
   return (
     <>
       {mountedHiddenCameraEl}
+      {audioAutoplayBlocked && (
+        <button
+          type="button"
+          onClick={resumeAllClassAudio}
+          className="fixed top-16 left-1/2 -translate-x-1/2 z-[80] px-4 py-2 rounded-full bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs shadow-2xl border-2 border-white animate-bounce cursor-pointer"
+        >
+          Tap here to hear Trainer Voice
+        </button>
+      )}
       <StudentMeetView
         user={{ ...user, name: myDisplayName, avatarUrl: myAvatarUrl }}
         roomId={roomId}
