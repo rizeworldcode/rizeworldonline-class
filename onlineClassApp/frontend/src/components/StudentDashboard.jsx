@@ -2007,6 +2007,10 @@ export default function StudentDashboard({ user, onLogout, onJoinLive, onUpdateU
                   : '');
               const heroImg = normalizeAppCardAssetUrl(rawHeroImg, './assets/mentor_custom.png');
               const heroTrainerName = heroSession?.trainerName || 'Faculty Mentor';
+              const isHeroCutout =
+                Boolean(heroSession?.bannerImage) ||
+                heroImg.toLowerCase().endsWith('.png') ||
+                heroImg.toLowerCase().startsWith('data:image/png');
 
               return (
                 <div className="relative rounded-[28px] bg-gradient-to-r from-[#003882] via-[#004DAF] to-[#0A5CD6] text-white shadow-xl shadow-blue-900/30 overflow-hidden min-h-[195px] sm:min-h-[245px] md:min-h-[270px] flex items-stretch justify-between gap-2 sm:gap-4">
@@ -2089,16 +2093,29 @@ export default function StudentDashboard({ user, onLogout, onJoinLive, onUpdateU
                     </div>
                   </div>
 
-                  <div className="w-[38%] sm:w-[40%] md:w-[34%] max-w-[260px] flex items-end justify-end pr-1 sm:pr-4 pt-3 shrink-0 pointer-events-none select-none overflow-hidden">
-                    <img
-                      src={heroImg}
-                      alt={heroTrainerName}
-                      className="w-full max-h-[185px] sm:max-h-[235px] md:max-h-[260px] object-contain object-bottom pointer-events-none select-none drop-shadow-2xl"
-                      onError={(e) => {
-                        e.currentTarget.src = './assets/mentor_custom.png';
-                      }}
-                    />
-                  </div>
+                  {isHeroCutout ? (
+                    <div className="w-[38%] sm:w-[40%] md:w-[34%] max-w-[260px] flex items-end justify-end pr-1 sm:pr-4 pt-3 shrink-0 pointer-events-none select-none overflow-hidden">
+                      <img
+                        src={heroImg}
+                        alt={heroTrainerName}
+                        className="w-full max-h-[185px] sm:max-h-[235px] md:max-h-[260px] object-contain object-bottom pointer-events-none select-none drop-shadow-2xl"
+                        onError={(e) => {
+                          e.currentTarget.src = './assets/mentor_custom.png';
+                        }}
+                      />
+                    </div>
+                  ) : (
+                    <div className="my-3 mr-3 sm:my-4 sm:mr-5 w-[112px] sm:w-[155px] md:w-[180px] rounded-[22px] overflow-hidden border border-white/25 shadow-lg bg-slate-100 shrink-0 pointer-events-none select-none">
+                      <img
+                        src={heroImg}
+                        alt={heroTrainerName}
+                        className="w-full h-full object-cover object-[center_18%] pointer-events-none select-none"
+                        onError={(e) => {
+                          e.currentTarget.src = './assets/mentor_custom.png';
+                        }}
+                      />
+                    </div>
+                  )}
                 </div>
               );
             })()}
