@@ -1027,10 +1027,33 @@ export default function LiveClassRoom({ user, session, onLeave }) {
   const batchName = session?.batch || 'AI & Digital Marketing';
 
   const [apiHost, setApiHost] = useState(getInitialApiBase());
+  const isEndingClassRef = useRef(false);
 
   useEffect(() => {
     resolveWorkingApiBase().then((host) => setApiHost(host));
   }, []);
+
+  // Ensure server marks scheduled session LIVE whenever trainer enters studio
+  useEffect(() => {
+    if (!isTrainer || !apiHost || isEndingClassRef.current || session?.status === 'live') return;
+    const targetId = session?.sessionId || roomId;
+    if (!targetId) return;
+    const controller = new AbortController();
+    fetch(`${apiHost}/api/sessions/${targetId}/toggle-live`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        startLive: true,
+        title: session?.title,
+        trainerId: session?.trainerId,
+        trainerName: session?.trainerName,
+        batchId: session?.batchId,
+        batch: session?.batch,
+      }),
+      signal: controller.signal,
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [isTrainer, apiHost, roomId, session?.sessionId, session?.status]);
 
   useEffect(() => {
     if (!sharedScreenFrame || mainMode !== 'screen' || activeTab !== 'stage') {
@@ -3966,6 +3989,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         'Pause / End this live stream for now? (Your scheduled class will remain saved in the timetable so you can re-enter anytime.)'
       )
     ) {
+      isEndingClassRef.current = true;
       const targetId = session?.sessionId || roomId;
       try {
         await fetch(`${apiHost}/api/sessions/${targetId}/toggle-live`, {

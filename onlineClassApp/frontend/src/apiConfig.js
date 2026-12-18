@@ -15,6 +15,7 @@ const LAN_HOSTS = [
 ];
 
 let resolvedBaseUrl = null;
+let inFlightProbe = null;
 
 function isAndroidWebViewEnv() {
   return (
@@ -39,11 +40,14 @@ export function getInitialApiBase() {
   if (resolvedBaseUrl) return resolvedBaseUrl;
 
   const isAndroidWebView = isAndroidWebViewEnv();
+  if (isAndroidWebView) {
+    return PROD_BACKEND_URL;
+  }
+
   const saved = localStorage.getItem('rizeworld_api_host');
   if (
     saved &&
     !saved.includes('appassets.androidplatform.net') &&
-    (!isAndroidWebView || !saved.includes('localhost')) &&
     (saved === PROD_BACKEND_URL ||
       saved.includes('backend.rizeworldclasses.in') ||
       saved.includes('192.168.31.223') ||
@@ -58,37 +62,58 @@ export function getInitialApiBase() {
 }
 
 export async function resolveWorkingApiBase() {
-  try {
-    const prod = await probeHostHealth(PROD_BACKEND_URL, 2000);
-    resolvedBaseUrl = prod;
-    localStorage.setItem('rizeworld_api_host', prod);
-    return prod;
-  } catch (e) {
-    // Fallback to local LAN / emulator hosts if live server is unreachable
-  }
+  if (resolvedBaseUrl) return resolvedBaseUrl;
+  if (inFlightProbe) return inFlightProbe;
 
-  const isAndroidWebView = isAndroidWebViewEnv();
-  const fallbackCandidates = isAndroidWebView
-    ? LAN_HOSTS
-    : [LOCAL_HOST, ...LAN_HOSTS];
-
-  try {
-    const fastest = await Promise.any(fallbackCandidates.map((h) => probeHostHealth(h, 1500)));
-    resolvedBaseUrl = fastest;
-    localStorage.setItem('rizeworld_api_host', fastest);
-    return fastest;
-  } catch (e) {
-    if (isAndroidWebView) {
+  inFlightProbe = (async () => {
+    try {
+      // Allow up to 15s for Android emulator/mobile cold DNS + TLS handshake
+      const prod = await probeHostHealth(PROD_BACKEND_URL, 15000);
+      resolvedBaseUrl = prod;
+      localStorage.setItem('rizeworld_api_host', prod);
+      return prod;
+    } catch (e) {
+      // Retry production once quickly in case of a transient cold-connect glitch
       try {
-        const local = await probeHostHealth(LOCAL_HOST, 1000);
-        resolvedBaseUrl = local;
-        localStorage.setItem('rizeworld_api_host', local);
-        return local;
-      } catch (err) {
-        // fall through
+        const prodRetry = await probeHostHealth(PROD_BACKEND_URL, 5000);
+        resolvedBaseUrl = prodRetry;
+        localStorage.setItem('rizeworld_api_host', prodRetry);
+        return prodRetry;
+      } catch (retryErr) {
+        // Fallback to local LAN / emulator hosts only if live server is genuinely unreachable
       }
     }
-  }
 
-  return getInitialApiBase();
+    const isAndroidWebView = isAndroidWebViewEnv();
+    const fallbackCandidates = isAndroidWebView
+      ? LAN_HOSTS
+      : [LOCAL_HOST, ...LAN_HOSTS];
+
+    try {
+      const fastest = await Promise.any(fallbackCandidates.map((h) => probeHostHealth(h, 1500)));
+      resolvedBaseUrl = fastest;
+      if (!isAndroidWebView) {
+        localStorage.setItem('rizeworld_api_host', fastest);
+      }
+      return fastest;
+    } catch (e) {
+      if (isAndroidWebView) {
+        try {
+          const local = await probeHostHealth(LOCAL_HOST, 1000);
+          resolvedBaseUrl = local;
+          return local;
+        } catch (err) {
+          // fall through
+        }
+      }
+    }
+
+    return PROD_BACKEND_URL;
+  })();
+
+  try {
+    return await inFlightProbe;
+  } finally {
+    inFlightProbe = null;
+  }
 }

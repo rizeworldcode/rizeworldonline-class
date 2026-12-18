@@ -498,6 +498,8 @@ export default function TrainerDashboard({
   const noteFileInputRef = useRef(null);
 
   const [apiBase, setApiBase] = useState(getInitialApiBase());
+  const [startingSessionId, setStartingSessionId] = useState('');
+  const startingSessionRef = useRef('');
   const [pendingJoinRequests, setPendingJoinRequests] = useState([]);
   const [questionBanner, setQuestionBanner] = useState(null);
   const [joinBanner, setJoinBanner] = useState(null);
@@ -1125,21 +1127,59 @@ export default function TrainerDashboard({
       dayCategory: 'today',
       timeSlot: 'Today • Live Now',
     };
-    if (apiBase) {
-      try {
-        const res = await fetch(`${apiBase}/api/sessions/${targetSession.sessionId}/toggle-live`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...targetSession, startLive: true }),
-        });
-        const data = await res.json();
-        if (res.ok && data.success && data.session) {
-          setLiveSession(data.session);
-          setUpcomingSessions((prev) => prev.filter((item) => item.sessionId !== data.session.sessionId));
-          if (onStartLive) onStartLive(data.session);
-          return;
+    if (startingSessionRef.current) return;
+    startingSessionRef.current = targetSession.sessionId;
+    setStartingSessionId(targetSession.sessionId);
+
+    const payload = {
+      startLive: true,
+      title: targetSession.title,
+      trainerId: targetSession.trainerId,
+      trainerName: targetSession.trainerName,
+      batchId: targetSession.batchId,
+      batch: targetSession.batch,
+      moduleName: targetSession.moduleName,
+      domain: targetSession.domain,
+      dayCategory: targetSession.dayCategory,
+      timeSlot: targetSession.timeSlot,
+      roomCode: targetSession.roomCode,
+    };
+
+    try {
+      const activeBase = apiBase || (await resolveWorkingApiBase());
+      if (activeBase) {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 15000);
+          try {
+            const res = await fetch(`${activeBase}/api/sessions/${targetSession.sessionId}/toggle-live`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+              signal: controller.signal,
+            });
+            const data = await res.json();
+            if (res.ok && data.success && data.session) {
+              setLiveSession(data.session);
+              setUpcomingSessions((prev) => prev.filter((item) => item.sessionId !== data.session.sessionId));
+              if (onStartLive) onStartLive(data.session);
+              return;
+            }
+          } catch (attemptErr) {
+            if (attempt === 1) throw attemptErr;
+          } finally {
+            clearTimeout(timeout);
+          }
         }
-      } catch (err) {}
+        showToast('Unable to mark class LIVE on server. Please try again.');
+        return;
+      }
+    } catch (err) {
+      showToast('Server slow or unreachable. Please tap Start Class again.');
+      return;
+    } finally {
+      startingSessionRef.current = '';
+      setStartingSessionId('');
     }
     if (onStartLive) onStartLive(targetSession);
   };
@@ -1827,14 +1867,21 @@ export default function TrainerDashboard({
                         </button>
                         <button
                           type="button"
+                          disabled={Boolean(startingSessionId)}
                           onClick={() => handleStartClassSession(ses)}
-                          className={`px-4 py-2 rounded-full font-black text-xs transition-all cursor-pointer flex items-center gap-1 ${
+                          className={`px-4 py-2 rounded-full font-black text-xs transition-all cursor-pointer flex items-center gap-1 disabled:opacity-70 ${
                             ses.status === 'live'
                               ? 'bg-[#005FE6] hover:bg-[#0052c9] text-white shadow-md shadow-blue-500/25'
                               : 'bg-[#0B172A] hover:bg-black text-white'
                           }`}
                         >
-                          <span>{ses.status === 'live' ? 'Enter Room' : 'Start / Host Class'}</span>
+                          <span>
+                            {startingSessionId === ses.sessionId
+                              ? 'Starting...'
+                              : ses.status === 'live'
+                                ? 'Enter Room'
+                                : 'Start / Host Class'}
+                          </span>
                           <span>→</span>
                         </button>
                       </div>
@@ -1938,10 +1985,11 @@ export default function TrainerDashboard({
                         <>
                           <button
                             type="button"
+                            disabled={Boolean(startingSessionId)}
                             onClick={() => handleStartClassSession(liveSession)}
-                            className="px-3.5 sm:px-5 py-2 sm:py-2.5 rounded-full bg-white text-slate-900 font-black text-[11px] sm:text-sm shadow-md hover:bg-slate-50 active:scale-95 transition-all cursor-pointer inline-flex items-center gap-1.5"
+                            className="px-3.5 sm:px-5 py-2 sm:py-2.5 rounded-full bg-white text-slate-900 font-black text-[11px] sm:text-sm shadow-md hover:bg-slate-50 active:scale-95 transition-all cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-70"
                           >
-                            <span>Enter Live Class</span>
+                            <span>{startingSessionId === liveSession.sessionId ? 'Entering...' : 'Enter Live Class'}</span>
                             <span>→</span>
                           </button>
                           <button
@@ -1964,10 +2012,11 @@ export default function TrainerDashboard({
                         <>
                           <button
                             type="button"
+                            disabled={Boolean(startingSessionId)}
                             onClick={() => handleStartClassSession(nextScheduled)}
-                            className="px-3.5 sm:px-5 py-2 sm:py-2.5 rounded-full bg-white text-slate-900 font-black text-[11px] sm:text-sm shadow-md hover:bg-slate-50 active:scale-95 transition-all cursor-pointer inline-flex items-center gap-1.5"
+                            className="px-3.5 sm:px-5 py-2 sm:py-2.5 rounded-full bg-white text-slate-900 font-black text-[11px] sm:text-sm shadow-md hover:bg-slate-50 active:scale-95 transition-all cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-70"
                           >
-                            <span>Start Class</span>
+                            <span>{startingSessionId === nextScheduled.sessionId ? 'Starting...' : 'Start Class'}</span>
                             <span>→</span>
                           </button>
                           <button
@@ -2122,10 +2171,11 @@ export default function TrainerDashboard({
 
                         <button
                           type="button"
+                          disabled={Boolean(startingSessionId)}
                           onClick={() => handleStartClassSession(ses)}
-                          className="mt-3 w-full py-2.5 rounded-full bg-[#2F80ED] hover:bg-[#005FE6] text-white font-black text-xs shadow-md shadow-blue-500/20 active:scale-95 transition-all flex items-center justify-center gap-1 cursor-pointer"
+                          className="mt-3 w-full py-2.5 rounded-full bg-[#2F80ED] hover:bg-[#005FE6] text-white font-black text-xs shadow-md shadow-blue-500/20 active:scale-95 transition-all flex items-center justify-center gap-1 cursor-pointer disabled:opacity-70"
                         >
-                          <span>Start Class</span>
+                          <span>{startingSessionId === ses.sessionId ? 'Starting...' : 'Start Class'}</span>
                           <span>→</span>
                         </button>
                       </div>
