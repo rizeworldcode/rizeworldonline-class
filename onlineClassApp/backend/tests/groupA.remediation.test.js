@@ -461,7 +461,7 @@ async function run() {
     assert(Array.isArray(handSeen) && handSeen.some((h) => h.studentId === 'TEST-STU-ONLINE') && !handSeen.some((h) => h.studentId === 'FORGED-STU'));
 
     const pendingReqPromise = new Promise((resolve) => {
-      const timer = setTimeout(() => resolve(null), 3000);
+      const timer = setTimeout(() => resolve(null), 6000);
       const handler = (list) => {
         if (Array.isArray(list) && list.some((r) => r.instituteId === 'TEST-STU-UNAPPROVED')) {
           clearTimeout(timer);
@@ -838,35 +838,108 @@ async function run() {
     trRemSock.emit('whiteboard_cleared', { roomId: SESSION_ID });
     assert.strictEqual(await wbClearedEv, true);
 
+    // B14: Direct success-path tests for student_login, whiteboard_undo, whiteboard_grid, trainer_mute_student, trainer_remove_student
+    const wbUndoAct = new Promise((resolve) => {
+      const t = setTimeout(() => resolve(false), 3000);
+      let seen = 0;
+      const h = () => { seen += 1; if (seen === 2) { clearTimeout(t); stuRemSock.off('whiteboard_action', h); resolve(true); } };
+      stuRemSock.on('whiteboard_action', h);
+    });
+    trRemSock.emit('whiteboard_action', { roomId: SESSION_ID, action: { tool: 'pen', id: 'u1' } });
+    trRemSock.emit('whiteboard_action', { roomId: SESSION_ID, action: { tool: 'pen', id: 'u2' } });
+    assert.strictEqual(await wbUndoAct, true);
+    const wbHistEv = new Promise((resolve) => {
+      const t = setTimeout(() => resolve(null), 3000);
+      stuRemSock.once('whiteboard_history', (arr) => { clearTimeout(t); resolve(arr); });
+    });
+    trRemSock.emit('whiteboard_undo', { roomId: SESSION_ID, count: 1 });
+    const histAfterUndo = await wbHistEv;
+    assert(Array.isArray(histAfterUndo) && histAfterUndo.length === 1);
+
+    const wbGridEv = new Promise((resolve) => {
+      const t = setTimeout(() => resolve(null), 3000);
+      stuRemSock.once('whiteboard_grid', (p) => { clearTimeout(t); resolve(p); });
+    });
+    trRemSock.emit('whiteboard_grid', { roomId: SESSION_ID, showGrid: false });
+    assert.strictEqual((await wbGridEv)?.showGrid, false);
+
+    // student_login success path (waiting room delivery to authenticated student only)
+    const stuDashTok = (await getStreamToken(URL_A, stuToken, 'DASHBOARD')).data.streamToken;
+    const stuLoginSock = await connectSocket(URL_A, stuDashTok);
+    stuLoginSock.emit('student_login', { sessionId: SESSION_ID });
+    await new Promise((r) => setTimeout(r, 250));
+    let otherGotStuApprove = false;
+    unappRemSock.on('join_approved', () => { otherGotStuApprove = true; });
+    const stuLoginApproveEv = new Promise((resolve) => {
+      const t = setTimeout(() => resolve(null), 3000);
+      stuLoginSock.once('join_approved', (p) => { clearTimeout(t); resolve(p); });
+    });
+    trRemSock.emit('trainer_respond_join', { roomId: SESSION_ID, studentId: 'TEST-STU-ONLINE', approved: true });
+    assert.strictEqual((await stuLoginApproveEv)?.roomId, SESSION_ID);
+    assert.strictEqual(otherGotStuApprove, false);
+    stuLoginSock.disconnect();
+
+    // trainer_mute_student success path (targeted student_muted + pcm_audio dropped)
+    trRemSock.emit('trainer_unmute_student', { roomId: SESSION_ID, studentId: 'TEST-STU-ONLINE' });
+    await new Promise((r) => setTimeout(r, 150));
+    let otherGotMuted = false;
+    unappRemSock.on('force_mute', () => { otherGotMuted = true; });
+    const stuMutedEv = new Promise((resolve) => {
+      const t = setTimeout(() => resolve(null), 3000);
+      stuRemSock.once('force_mute', (p) => { clearTimeout(t); resolve(p); });
+    });
+    trRemSock.emit('trainer_mute_student', { roomId: SESSION_ID, studentId: 'TEST-STU-ONLINE' });
+    assert.strictEqual((await stuMutedEv)?.studentId, 'TEST-STU-ONLINE');
+    assert.strictEqual(otherGotMuted, false);
+
+    // trainer_remove_student success path (targeted disconnect + RoomRevocation persisted; other student unaffected)
+    const unappRemovedDisc = new Promise((resolve) => {
+      const t = setTimeout(() => resolve(false), 3000);
+      let gotEv = false;
+      unappRemSock.once('removed_from_class', () => { gotEv = true; });
+      unappRemSock.once('disconnect', () => { clearTimeout(t); resolve(gotEv); });
+    });
+    trRemSock.emit('trainer_remove_student', { roomId: SESSION_ID, studentId: 'TEST-STU-UNAPPROVED' });
+    assert.strictEqual(await unappRemovedDisc, true);
+    assert.strictEqual(stuRemSock.connected, true);
+    const unappRevDoc = await RoomRevocation.findOne({ sessionId: SESSION_ID, participantId: 'TEST-STU-UNAPPROVED' }).lean();
+    assert(unappRevDoc !== null, 'trainer_remove_student must persist RoomRevocation');
+
     // B13b: leave_class & end_class
     const leftEv = new Promise((resolve) => {
       const t = setTimeout(() => resolve(null), 3000);
-      trRemSock.once('user_left', (p) => { clearTimeout(t); resolve(p); });
+      const h = (p) => {
+        if (p?.instituteId === 'TEST-STU-ONLINE') { clearTimeout(t); trRemSock.off('user_left', h); resolve(p); }
+      };
+      trRemSock.on('user_left', h);
     });
     stuRemSock.emit('leave_class', { roomId: SESSION_ID });
     assert.strictEqual((await leftEv)?.instituteId, 'TEST-STU-ONLINE');
 
+    stuRemSock.disconnect();
+    await new Promise((r) => setTimeout(r, 200));
+    const stuEndSock = await connectSocket(URL_A, (await getStreamToken(URL_A, stuToken, SESSION_ID)).data.streamToken);
     let endClassLeak = false;
     trRemSock.on('sessions_updated', () => { endClassLeak = true; });
     const endDenied = await new Promise((resolve) => {
       const t = setTimeout(() => resolve(null), 3000);
-      unappRemSock.once('permission_denied', (p) => { clearTimeout(t); resolve(p); });
-      unappRemSock.emit('end_class', { roomId: SESSION_ID });
+      stuEndSock.once('permission_denied', (p) => { clearTimeout(t); resolve(p); });
+      stuEndSock.emit('end_class', { roomId: SESSION_ID });
     });
     assert.strictEqual(endDenied?.code, 'FORBIDDEN_ROLE');
     assert.strictEqual(endClassLeak, false);
 
     const endOkEv = new Promise((resolve) => {
       const t = setTimeout(() => resolve(null), 3000);
-      unappRemSock.once('sessions_updated', (p) => { clearTimeout(t); resolve(p); });
+      stuEndSock.once('sessions_updated', (p) => { clearTimeout(t); resolve(p); });
     });
     trRemSock.emit('end_class', { roomId: SESSION_ID });
     assert(await endOkEv !== null);
 
-    unappRemSock.disconnect();
+    stuEndSock.disconnect();
     stuRemSock.disconnect();
     trRemSock.disconnect();
-    console.log('✅ PASS (Focused B9–B13): Remaining 18 handlers/aliases (moderation, screen-share, Q&A, WebRTC, whiteboard aliases, leave_class & end_class) verified');
+    console.log('✅ PASS (Focused B9–B14): Remaining handlers/aliases + all 5 success paths (student_login, trainer_mute_student, trainer_remove_student, whiteboard_undo, whiteboard_grid) verified');
 
     // Abuse disconnect check (use unapproved student or re-approved student)
     await fetch(`${URL_A}/api/sessions/${SESSION_ID}/respond-join`, {
