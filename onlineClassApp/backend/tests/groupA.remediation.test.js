@@ -272,7 +272,20 @@ async function run() {
     await new Promise((r) => setTimeout(r, 5500)); // Wait for Worker A reconciliation
     const postRaceTok = await getStreamToken(URL_A, stuToken, SESSION_ID);
     assert.strictEqual(postRaceTok.status, 200, 'Case 31: Both workers must converge to final DB approved state');
-    console.log('✅ PASS (Case 31): Multi-worker concurrent removal/re-approval converged cleanly');
+    const revDocAfter = await RoomRevocation.findOne({ sessionId: SESSION_ID, participantId: 'TEST-STU-ONLINE' }).lean();
+    assert.strictEqual(revDocAfter, null, 'Case 8/31: RoomRevocation doc must be deleted after re-approval');
+
+    // Prove student can actually reconnect, join_class, and publish video_frame on Worker A after re-approval
+    const stuRejoinSock = await connectSocket(URL_A, postRaceTok.data.streamToken);
+    stuRejoinSock.emit('join_class', { roomId: SESSION_ID });
+    await new Promise((r) => setTimeout(r, 300));
+    let gotRejoinedVideo = false;
+    trSock.once('video_frame', (p) => { if (p.senderId === 'TEST-STU-ONLINE') gotRejoinedVideo = true; });
+    stuRejoinSock.emit('video_frame', { roomId: SESSION_ID, frame: 'data:image/jpeg;base64,/9j/4AAQ' });
+    await new Promise((r) => setTimeout(r, 300));
+    assert.strictEqual(gotRejoinedVideo, true, 'Case 8/31: Re-approved student must be able to rejoin and publish on Worker A');
+    stuRejoinSock.disconnect();
+    console.log('✅ PASS (Case 8 & 31): Multi-worker removal, re-approval, DB cleanup, and Worker A rejoin verified');
 
     // Case 32a: MongoDB outage worker fails closed (503 on REST & /native-stream)
     const outRest = await fetch(`${URL_OUTAGE}/api/sessions`, { headers: { Authorization: `Bearer ${trToken}` } });

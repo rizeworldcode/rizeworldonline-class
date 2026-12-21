@@ -1,95 +1,100 @@
-# RizeWorld Phase 2 — Remediation Test Plan (32-Case Matrix)
+# RizeWorld Phase 2 — Remediation Test Plan & Group A Evidence Report
 
-> **Mode**: Plan-Only (No tests executed or claimed beyond `PHASE_2_POST_IMPLEMENTATION_AUDIT.md`)
+> **Status**: **Group A Implemented — Verification Partial (Strict Evidence Report)**  
+> **Disposable Test Databases**: `MONGO_DB=rizeworld_test_groupA`, `AUTH_MONGO_DB=rizeworld_auth_test_groupA` (Production databases untouched)  
+> **Actual Executed Commands**:
+> - `node onlineClassApp/backend/tests/security.phase2.test.js` (`:5081`) → **10 / 10 test groups PASSED** (`exit 0`)
+> - `node onlineClassApp/backend/tests/groupA.remediation.test.js` (`:5082`, `:5083`, `:5084`) → **7 / 7 test groups PASSED** (`exit 0`)
 
 ---
 
 ## 1. Environment Breakdown
-1. **Local Single-Process**: `node server.js` + MongoDB Atlas (`MONGO_URI`, `AUTH_MONGO_URI`).
-2. **Multi-Worker Local**: `2` Node.js processes (`PORT=5001` & `PORT=5002`, distinct `WORKER_ID`) sharing `MONGO_URI`.
-3. **MongoDB & Sync Fault Simulation**: Disconnect/block `MONGO_URI`, force `!isSecurityIndexesVerified()`, or inject invalid `resumeAfter` / Change Stream error (`revocationSyncHealthy=false`).
-4. **Physical Android Device**: `versionCode 7` (`v1.6`) signed APK + legacy `versionCode <= 6` APK.
-5. **Hostinger Shared Hosting Staging**: Actual shared hosting proxy + `wss://` / `/native-stream` / process restart.
-6. **30–50 Participant Load Benchmark**: Separate from fault tests; synthetic + real clients on staging.
+1. **Local Single-Process (`:5081`)**: `node server.js` (`DISABLE_HTTPS=true`, `PORT_OVERRIDE=5081`) + disposable MongoDB Atlas DBs (`rizeworld_test_groupA`, `rizeworld_auth_test_groupA`).
+2. **Multi-Worker Local (`:5082` & `:5083`)**: `2` Node.js processes with distinct `WORKER_ID` sharing `rizeworld_test_groupA` & `rizeworld_auth_test_groupA`.
+3. **MongoDB & Sync Fault Simulation (`:5084` + `:5082`)**: Unreachable `MONGO_URI_OVERRIDE=mongodb://127.0.0.1:27999/rizeworld_test_groupA?serverSelectionTimeoutMS=300` on `:5084`, plus `NODE_ENV=test` `ENABLE_GROUPA_FAULT_HOOK=1` (`break_sync` / `recover_sync`) on `:5082`.
+4. **Physical Android Device**: `NOT TESTED — OUTSIDE GROUP A`.
+5. **Hostinger Shared Hosting Staging & 30–50 Load Benchmark**: `NOT TESTED — OUTSIDE GROUP A`.
 
 ---
 
-## 2. Complete 32-Case Test Matrix
+## 2. Accurate 32-Case Test Matrix (Strict PASS / PARTIAL PASS / NOT TESTED)
 
-| # | Case | Env | Preconditions | Exact Operation | Expected HTTP / Socket Result | Expected DB State | Evidence to Capture |
+| Case # | Case | Status | Observed Evidence & Limitations |
+| :--- | :--- | :--- | :--- |
+| **1** | Missing JWT | **PASS** | `security.phase2.test.js`: `401` on 7 protected GET routes |
+| **2** | Invalid JWT | **PASS** | `security.phase2.test.js`: `401` on malformed JWT |
+| **3** | Expired JWT | **PASS** | `security.phase2.test.js`: `401` on expired JWT |
+| **4** | Forged trainer role (`join_class` & whiteboard) | **PARTIAL PASS** | `groupA.remediation.test.js`: 1st `whiteboard_clear` emitted `permission_denied: FORBIDDEN_ROLE` (stayed connected); 6 rapid attempts disconnected with `auth_error: FORBIDDEN_ABUSE`. `join_class` role spoof & `whiteboard_slide`/`undo`/`draw`/`grid` not individually executed. |
+| **5** | Forged student identity (`student_login`, `request_join`, `cancel_*`, `send_reaction`, `hand_raise`, `leave_class`) | **NOT TESTED** | Code enforces JWT `socket.data.user.instituteId`; explicit runtime spoof test not executed. |
+| **6** | Invalid credentials login | **NOT TESTED** | Runtime `POST /api/auth/login` invalid-password test not executed. |
+| **7** | Cross-session & `DASHBOARD` isolation | **PARTIAL PASS** | `security.phase2.test.js`: `TEST-TRN-1` blocked `403` on `SES-TEST-2`; `groupA.remediation.test.js`: `DASHBOARD` socket blocked from `join_class` (`FORBIDDEN_DASHBOARD_SCOPE`). Student Room A→Room B `/live-state` & `join_class` not executed. |
+| **8** | Multi-worker removal & re-approval | **PASS** | `groupA.remediation.test.js`: Worker B (`:5083`) `remove-student` disconnected Worker A (`:5082`) socket & blocked `stream-token` (`403 REMOVED_FROM_CLASS`); re-approval on Worker B deleted `RoomRevocation` (`null`), synced `approvedStudentIds`, allowed `stream-token` (`200`), and student rejoined & published `video_frame` on Worker A. |
+| **9** | Stream-token expiration | **NOT TESTED** | `5m` TTL wired in `phase2Auth.js`; expired stream token not runtime-tested. |
+| **10** | Stream-token replay after logout & removal | **PASS** | `security.phase2.test.js` (`401` after `/api/auth/logout`) & `groupA.remediation.test.js` (`403 REMOVED_FROM_CLASS` after removal). |
+| **11** | Legitimate Socket.IO reconnection | **NOT TESTED** | `attachStreamTokenReconnect` in client; outside Group A backend runtime. |
+| **12** | Multi-worker atomic slot limit & stale renewal | **PASS** | `security.phase2.test.js`: `429` duplicate slot rejection, `renewStreamSlot` true/false stale check, and `releaseStreamSlot`. |
+| **13** | Unauthorized native WS handshake | **PARTIAL PASS** | `security.phase2.test.js`: `/native-stream` HTTP `401` on missing & `socket_stream` token. Student-role `native_stream` token & `roomId` mismatch not executed. |
+| **14** | Unauthorized REST media upload | **PARTIAL PASS** | `security.phase2.test.js`: Student `POST /screen-frame` `403`. `POST /audio-chunk` & unauthenticated `POST /screen-frame` not explicitly executed. |
+| **15** | Unauthorized notes access | **PARTIAL PASS** | `security.phase2.test.js`: Missing JWT `401` on `/api/notes`, student `POST /notes/upload` `403`. `DELETE /api/notes/:id` & `/download` not executed. |
+| **16** | Camera permission enforcement | **PARTIAL PASS** | `groupA.remediation.test.js`: Approved `TEST-STU-ONLINE` `video_frame` relayed. Unapproved student `video_frame` drop not executed. |
+| **17** | Microphone permission enforcement | **PARTIAL PASS** | `groupA.remediation.test.js`: Muted `TEST-STU-ONLINE` `pcm_audio` dropped on `/`. Unapproved student & `/voice` namespace `pcm_audio`/`audio_chunk` not executed. |
+| **18** | Camera continuity while mic muted | **PASS** | `groupA.remediation.test.js`: Muted `TEST-STU-ONLINE` `pcm_audio` dropped while `video_frame` relayed to trainer. |
+| **19** | Legitimate trainer moderation & whiteboard controls | **PARTIAL PASS** | `groupA.remediation.test.js`: `TEST-TRN-1` `respond-join`, `mute-student`, `remove-student` REST `200`. Legitimate trainer Socket `whiteboard_*` & `end_class` not executed. |
+| **20** | Room & institute event isolation | **NOT TESTED** | Targeted `io.to('user_...')` & `authenticated_users` in code; not runtime-tested. |
+| **21** | Logout & token revocation | **PASS** | `security.phase2.test.js`: `POST /api/auth/logout` persisted `RevokedToken` & blocked `/api/sessions` (`401`). |
+| **22** | Worker restart & revocation persistence | **NOT TESTED** | Persistence in MongoDB `RevokedToken`/`RoomRevocation`; worker restart replay not executed. |
+| **23** | Legacy password migration dry-run | **NOT TESTED — OUTSIDE GROUP A** | Excluded from Group A execution. |
+| **24** | Trainer login regression | **NOT TESTED** | Runtime `POST /api/auth/login` trainer test not executed. |
+| **25** | Student login & offline-batch eligibility | **PARTIAL PASS** | `groupA.remediation.test.js`: Offline `TEST-STU-OFFLINE` rejected `403 ONLINE_BATCH_REQUIRED` and online `TEST-STU-ONLINE` allowed `200` on `/api/auth/stream-token`; `POST /api/auth/login` not executed. |
+| **26** | Full classroom workflow regression | **NOT TESTED** | Full E2E classroom lifecycle not executed. |
+| **27** | Android screen-sharing regression | **NOT TESTED — OUTSIDE GROUP A** | Excluded from Group A. |
+| **28** | Android internal-audio regression | **NOT TESTED — OUTSIDE GROUP A** | Excluded from Group A. |
+| **29** | Legacy APK update-required workflow | **NOT TESTED — OUTSIDE GROUP A** | Backend `GET /api/app/version` (`200`) passed; client/APK excluded from Group A. |
+| **30** | Hostinger staging & 30–50 load benchmark | **NOT TESTED — OUTSIDE GROUP A** | Excluded from Group A. |
+| **31** | Reconciliation race conditions | **PARTIAL PASS** | `groupA.remediation.test.js`: Concurrent `remove-student` + `respond-join (approved: true)` on Worker B converged cleanly on Worker A (`RoomRevocation === null`, rejoin + `video_frame` succeeded). **Limitation**: Mid-`find()` Change Stream `insert`/`delete` race injection was not simulated. |
+| **32** | Fail-closed existing sockets & recovery | **PARTIAL PASS** | `groupA.remediation.test.js`: Unreachable-MongoDB worker (`:5084`) returned `503` on REST & `/native-stream`; `break_sync` (`revocationSyncHealthy=false`) disconnected existing socket with `auth_error: AUTH_VERIFICATION_UNAVAILABLE`; `recover_sync` (`reconcileRoomRevocationsFromDb()`) restored `200`. **Limitation**: `break_sync` toggles in-memory state rather than simulating a live Atlas network drop, `!isSecurityIndexesVerified()` mid-run toggle, or live invalid-`resumeAfter` Change Stream oplog error. |
+
+---
+
+## 3. Complete Socket.IO Handler Coverage Inventory (All 40 Handlers)
+
+> **Distinction**: Code inspection confirms all 40 handlers in `onlineClassApp/backend/server.js` are wired with JWT identity, role/ownership, and fail-closed gates. Runtime test coverage is reported honestly below.
+
+| Handler | NS | Required Role & Permissions | JWT Identity | Ownership / Room Check | Revocation & Fail-Closed | Runtime Evidence | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **1** | Missing JWT | Local | Server running, indexes verified | Call all protected GET/POST routes without `Authorization` | `401 AUTH_REQUIRED` | Unchanged | HTTP status logs |
-| **2** | Invalid JWT | Local | Server running | Call `/api/sessions` with tampered JWT | `401 INVALID_TOKEN` | Unchanged | HTTP status logs |
-| **3** | Expired JWT | Local | Expired `access` JWT | Call `/api/sessions` with `exp < now` | `401` + `authFetch` dispatches `rizeworld:auth-expired` | Unchanged | HTTP + client event log |
-| **4** | Forged trainer role (`join_class` & whiteboard) | Local | Student `socket_stream` token | Emit `join_class { user: { role: 'trainer' } }`, `whiteboard_slide`, `whiteboard_undo`, `whiteboard_draw`, `whiteboard_clear`, `whiteboard_grid` (1x then 5x) | Role ignored; 1st unauthorized emits `permission_denied` (stays connected); 5th disconnects `FORBIDDEN_ABUSE` | Room state unchanged | Socket event trace |
-| **5** | Forged student identity (`student_login`, `request_join`, `cancel_*`, `send_reaction`, `hand_raise`, `leave_class`) | Local | Student A `socket_stream` token | Emit each event with `studentId: StudentB` | Server forces `StudentA` ID; Student B unaffected | No pending/hand-raise for Student B | Socket & room state dump |
-| **6** | Invalid credentials login | Local | Active `ExternalStudent` & `ExternalTecher` | `POST /api/auth/login` with wrong password / `plain_password` only / trainer phone | `401 Incorrect password` | Unchanged | HTTP response JSON |
-| **7** | Cross-session & `DASHBOARD` isolation | Local | `TR-101` token; Student approved in Room A; `DASHBOARD` socket | `TR-101` moderates `DC`'s session; Student joins Room B or emits `join_class` on `DASHBOARD` socket | `403 FORBIDDEN_SESSION_OWNER` / `403 APPROVAL_REQUIRED` / `FORBIDDEN_SESSION` | Unchanged | HTTP & Socket logs |
-| **8** | Multi-worker removal & re-approval | **Multi-Worker** | Student on Worker A (`5001`); Trainer on Worker B (`5002`) | Trainer calls `remove-student` on Worker B -> Student attempts `stream-token` & reconnect -> Trainer calls `respond-join (approved: true)` on Worker B -> Student rejoins Worker A | Worker A disconnects student `<= 5s`; reconnect returns `403 REMOVED_FROM_CLASS`; after re-approval, Worker A clears `removedStudents` and student rejoins | `RoomRevocation` inserted then deleted | Worker A & B logs + DB doc check |
-| **9** | Stream-token expiration | Local | Expired `5m` `socket_stream` & `native_stream` tokens | Connect `/`, `/voice`, `/native-stream` | Handshake rejected (`401`) | No `ActiveStreamConnection` slot | WS/Socket error logs |
-| **10** | Stream-token replay after logout & removal | Local | Valid `streamToken` minted | Call `POST /api/auth/logout` (test A) or `remove-student` (test B), then connect `/`, `/voice`, `/native-stream` with old `streamToken` | Rejected (`401 TOKEN_REVOKED` / `403 REMOVED_FROM_CLASS`) | `RevokedToken` / `RoomRevocation` present | HTTP/WS error logs |
-| **11** | Legitimate Socket.IO reconnection | Local | Connected client | Drop socket; expire `streamToken`; trigger `attachStreamTokenReconnect` | Mints fresh `5m` token and reconnects | New `ActiveStreamConnection` slot | Client + server logs |
-| **12** | Multi-worker atomic slot limit & stale renewal | **Multi-Worker** | Workers A & B | Open `socket_main`+`socket_voice`+`native_screen`+`native_audio`; race Workers A & B for 2nd `native_screen`; simulate stale `connectionId` `renewStreamSlot` | 1st of each succeeds; 2nd returns `429 CONNECTION_LIMIT_EXCEEDED`; stale `renewStreamSlot` returns `false` and closes socket | Single `ActiveStreamConnection` doc per channel | MongoDB doc + `429` log |
-| **13** | Unauthorized native WS handshake | Local | Server running | Connect `/native-stream` with no header, `socket_stream` token, student token, or `roomId` mismatch | HTTP `401` / `403` before `101` | No `ActiveStreamConnection` | Raw HTTP status line |
-| **14** | Unauthorized REST media upload | Local | Student & unauth | `POST /screen-frame`, `POST /audio-chunk` | `401` / `403` | Room unchanged | HTTP status logs |
-| **15** | Unauthorized notes access | Local | Unauth & student | `GET /api/notes*` unauth; student `POST /notes/upload`, `DELETE /notes/:id` | `401` / `403` | `Note` collection unchanged | HTTP status logs |
-| **16** | Camera permission enforcement | Local | Unapproved student vs approved student | Both emit `video_frame` | Unapproved dropped (`permission_denied`); approved relayed with JWT `senderId` | Unchanged | Receiver frame logs |
-| **17** | Microphone permission enforcement | Local | Muted & unapproved student | Emit `pcm_audio` / `audio_chunk` on `/` & `/voice` | Dropped on server (socket stays connected) | Unchanged | Server/receiver logs |
-| **18** | Camera continuity while mic muted | Local | Approved student muted by trainer | Student emits `pcm_audio` AND `video_frame` simultaneously | `pcm_audio` dropped; `video_frame` continues relaying | `mutedStudents` contains student | Receiver audio/video logs |
-| **19** | Legitimate trainer moderation & whiteboard controls | Local | Assigned trainer (`DC` / `TR-101`) | Trainer emits `whiteboard_slide`, `whiteboard_undo`, `whiteboard_draw`, `whiteboard_clear`, `whiteboard_grid`, `trainer_mute_student`, `trainer_remove_student`, `end_class` | All succeed and broadcast to room | Room/DB updated | Client & server logs |
-| **20** | Room & institute event isolation | Local | Students A & B in separate rooms | Approve Student A; create note | `join_approved` sent only to `user_A`; `notes_updated` only to `authenticated_users` | Unchanged | Socket capture per user |
-| **21** | Logout & token revocation | Local | Logged-in user | `POST /api/auth/logout` -> `GET /api/auth/me` | `200` logout -> `401 TOKEN_REVOKED` | `RevokedToken` doc inserted | HTTP logs + DB doc |
-| **22** | Worker restart & revocation persistence | **Multi-Worker** | User logged out & student removed | Kill & restart Node worker -> replay JWT & student `join_class` | Still rejected (`401` / `403`) after full startup reconciliation | `RevokedToken` & `RoomRevocation` intact | Restart & auth logs |
-| **23** | Password migration dry-run | Local | Script inspected | `node scripts/migrate_external_passwords.js --dry-run` | Exits `0`, `DRY_RUN_READ_ONLY`, zero secrets | **Zero DB writes** | CLI JSON output |
-| **24** | Trainer login regression | Local | Valid `ExternalTecher` | `POST /api/auth/login` | `200` with `accessJwt` (`4h`) | Unchanged | HTTP response |
-| **25** | Student login & offline-batch eligibility | Local | Online-batch student & offline-batch student | `POST /api/auth/login` + `request_join` for both | Online student `200`; offline student `403 ONLINE_BATCH_REQUIRED` | Unchanged | HTTP/Socket responses |
-| **26** | Full classroom workflow regression | Local | Trainer + approved student | Create/start -> request/approve -> chat/Q&A -> whiteboard -> notes -> mute/unmute -> end class | All steps succeed | Session returned to `upcoming` | E2E checklist log |
-| **27** | Android screen-sharing regression | **Physical Android** | `versionCode 7` APK | Trainer starts `MediaProjection` screen share | `/native-stream?channel=screen` `101` + live frames on student | `ActiveStreamConnection` `native_screen` | Device screen + server log |
-| **28** | Android internal-audio regression | **Physical Android** | `versionCode 7` APK | Trainer plays media audio during screen share | `/native-stream?channel=audio` `101` + students hear audio | `ActiveStreamConnection` `native_audio` | Audio playback + server log |
-| **29** | Legacy APK update-required workflow | Local + **Physical Android** | `versionCode <= 6` vs `7` | Open app with `versionCode 6` + call `/native-stream` without auth | Blocking Update Required modal linking to `/download`; `/native-stream` returns `401` | Unchanged | Screenshot + HTTP `401` |
-| **30** | Hostinger staging & 30–50 load benchmark | **Hostinger Staging (30–50)** | Deployed to staging | Test WebSocket-only vs sticky sessions, `/native-stream` upgrade, restart, and 30–50 concurrent clients | Document supported transport, CPU, RAM, latency, and frame/packet drops | Persistent collections intact | Staging & load telemetry |
-| **31** | Reconciliation race conditions (Change Stream during full sync & concurrent removal/re-approval) | **Multi-Worker** | Workers A & B + serialized queue | Inject Change Stream `insert` & `delete` mid-reconciliation, and fire concurrent `remove-student` + `respond-join (approved: true)` | Serialized queue prevents stale overwrite; both workers converge to final DB state; `revocationSyncHealthy=true` only after completion | Matches `RoomRevocation` | Worker A/B sync trace |
-| **32** | Fail-closed existing sockets & recovery after sync failure / `!isSecurityIndexesVerified()` | **Fault Sim** | Connected trainer & student sockets | (a) Simulate MongoDB outage / `!isSecurityIndexesVerified()` / invalid `resumeAfter` (`revocationSyncHealthy=false`); (b) Emit sensitive op on existing socket + attempt new handshake; (c) Restore MongoDB & run authoritative reconciliation | New handshakes `503`; existing sockets receive `auth_error` (`AUTH_VERIFICATION_UNAVAILABLE`) & disconnect; after authoritative reconciliation, `revocationSyncHealthy=true` and new connections succeed | Fail-closed (no stale state) | Server & socket disconnect/recovery logs |
+| `join_class` | `/` | `trainer` owner or online `student` (not `DASHBOARD`) | `socket.data.user` | Exact `streamSessionId`, `Session` `approvedStudentIds` | `isMongoConnected && isSecurityIndexesVerified() && revocationSyncHealthy` + `RoomRevocation` | `groupA.remediation.test.js` (`DASHBOARD` blocked, rejoin passed) | **PARTIAL PASS** |
+| `student_login` | `/` | `student` only | `socket.data.user.instituteId` | `verifyStudentOnlineAccess` | `!RoomRevocation` + fail-closed gate | Code inspection only | **NOT TESTED** |
+| `request_join_class`, `request_join` | `/` | `student` only | `socket.data.user` | `Session.exists`, `verifyStudentOnlineAccess` | `!RoomRevocation` + fail-closed gate | Code inspection only | **NOT TESTED** |
+| `cancel_join_request`, `cancel_request` | `/` | `student` only | `socket.data.user.instituteId` | Filters own `instituteId` only | Authenticated socket | Code inspection only | **NOT TESTED** |
+| `trainer_respond_join` | `/` | **Strict Trainer Owner** | `socket.data.user` | `assertStrictTrainerSessionOwner` | `verifySocketSensitiveOp` | Code inspection (REST `respond-join` tested) | **NOT TESTED** |
+| `trainer_mute_student` | `/` | **Strict Trainer Owner** | `socket.data.user` | `assertStrictTrainerSessionOwner` | `verifySocketSensitiveOp` | Code inspection (REST `mute-student` tested) | **NOT TESTED** |
+| `trainer_unmute_student` | `/` | **Strict Trainer Owner** | `socket.data.user` | `assertStrictTrainerSessionOwner` | `verifySocketSensitiveOp` | Code inspection only | **NOT TESTED** |
+| `trainer_remove_student` | `/` | **Strict Trainer Owner** | `socket.data.user` | `assertStrictTrainerSessionOwner` | `verifySocketSensitiveOp` | Code inspection (REST `remove-student` tested) | **NOT TESTED** |
+| `ask_question` | `/` | Approved `student` | `socket.data.user` | `requireApprovedStudent` | `verifySocketSensitiveOp` | Code inspection only | **NOT TESTED** |
+| `trainer_reply` | `/` | **Strict Trainer Owner** | `socket.data.user` | `assertStrictTrainerSessionOwner` | `verifySocketSensitiveOp` | Code inspection only | **NOT TESTED** |
+| `send_message` | `/` | Trainer owner or Approved `student` | `socket.data.user` | `requireTrainer` or `requireApprovedStudent` | `verifySocketSensitiveOp` | Code inspection only | **NOT TESTED** |
+| `switch_mode` | `/` | **Strict Trainer Owner** | `socket.data.user` | `assertStrictTrainerSessionOwner` | `verifySocketSensitiveOp` | Code inspection only | **NOT TESTED** |
+| `screen_frame` | `/` | **Strict Trainer Owner** | `socket.data.user` | `assertStrictTrainerSessionOwner` | `verifySocketSensitiveOp` | Code inspection only | **NOT TESTED** |
+| `screen_share_state` | `/` | **Strict Trainer Owner** | `socket.data.user` | `assertStrictTrainerSessionOwner` | `verifySocketSensitiveOp` | Code inspection only | **NOT TESTED** |
+| `video_frame` | `/` | Trainer or Approved `student` (not `DASHBOARD`) | `socket.data.user` | `approvedStudents` (allowed when mic-muted) | Fail-closed gate + `!removedStudents` | `groupA.remediation.test.js` (approved & rejoined student passed) | **PARTIAL PASS** |
+| `media_state` | `/` | Trainer or Approved `student` (not `DASHBOARD`) | `socket.data.user` | `approvedStudents` | Fail-closed gate + mute forced `false` | Code inspection only | **NOT TESTED** |
+| `webrtc_signal` | `/` | Trainer or Approved `student` (not `DASHBOARD`) | `fromId` from JWT | `verifySocketSensitiveOp` | `verifySocketSensitiveOp` | Code inspection only | **NOT TESTED** |
+| `webrtc_ready` | `/` | Trainer or Approved `student` (not `DASHBOARD`) | `peerId` from JWT | `socket.roomId` joined | Authenticated socket | Code inspection only | **NOT TESTED** |
+| `audio_chunk` | `/` | Trainer or Unmuted Approved `student` | `senderId` from JWT | `approvedStudents` | Fail-closed gate + mute/removed drop | Code inspection only | **NOT TESTED** |
+| `pcm_audio` | `/` | Trainer or Unmuted Approved `student` | `senderId` from JWT | `approvedStudents` | Fail-closed gate + mute/removed drop | `groupA.remediation.test.js` (muted student dropped) | **PARTIAL PASS** |
+| `whiteboard_action`, `whiteboard_undo`, `whiteboard_draw`, `whiteboard_draw_line`, `whiteboard_cleared`, `whiteboard_grid` | `/` | **Strict Trainer Owner** | `socket.data.user` | `assertStrictTrainerSessionOwner` | `verifySocketSensitiveOp` | Code inspection only | **NOT TESTED** |
+| `whiteboard_slide` | `/` | **Strict Trainer Owner** | `socket.data.user` | `assertStrictTrainerSessionOwner` | `verifySocketSensitiveOp` | `groupA.remediation.test.js` (Case 32 fail-closed disconnect) | **PARTIAL PASS** |
+| `whiteboard_clear` | `/` | **Strict Trainer Owner** | `socket.data.user` | `assertStrictTrainerSessionOwner` | `verifySocketSensitiveOp` | `groupA.remediation.test.js` (student `permission_denied` + `FORBIDDEN_ABUSE`) | **PARTIAL PASS** |
+| `send_reaction` | `/` | Trainer or Approved `student` | `socket.data.user` | `requireApprovedStudent` | `verifySocketSensitiveOp` | Code inspection only | **NOT TESTED** |
+| `student_hand_raise` | `/` | Approved `student` or Trainer | `socket.data.user` | `requireApprovedStudent` | `verifySocketSensitiveOp` | Code inspection only | **NOT TESTED** |
+| `end_class` | `/` | **Strict Trainer Owner** | `socket.data.user` | `assertStrictTrainerSessionOwner` | `verifySocketSensitiveOp` | Code inspection only | **NOT TESTED** |
+| `leave_class` | `/` | Trainer or `student` | `socket.data.user` | `socket.roomId` | Authenticated socket | Code inspection only | **NOT TESTED** |
+| `disconnect` (x2) | `/` | Lifecycle | `socket.data.user` | N/A | Releases `ActiveStreamConnection` slot | `groupA.remediation.test.js` (disconnect observed) | **PARTIAL PASS** |
+| `join_voice`, `pcm_audio`, `audio_chunk`, `disconnect` | `/voice` | Trainer or Unmuted Approved `student` | `socket.data.user` | Exact `streamSessionId`, `approvedStudents` | `voiceNs.use` fail-closed gate + mute/removed drop | `security.phase2.test.js` (unauth `/voice` rejected; events not run) | **PARTIAL PASS** |
 
 ---
 
-## 3. Group A Actual Execution Results (32-Case Matrix)
-
-**Executed Suites (Against Isolated Disposable DBs `rizeworld_test_groupA` & `rizeworld_auth_test_groupA`)**:
-- `node onlineClassApp/backend/tests/security.phase2.test.js` → **10 / 10 PASSED** (`exit 0`)
-- `node onlineClassApp/backend/tests/groupA.remediation.test.js` → **7 / 7 PASSED** (`exit 0`)
-
-| Case # | Actual Status | Observed Evidence |
-| :--- | :--- | :--- |
-| **1** | **PASS** | `security.phase2.test.js`: `401` on 7 protected GET routes |
-| **2** | **PASS** | `security.phase2.test.js`: `401` on tampered JWT |
-| **3** | **PASS** | `security.phase2.test.js`: `401` on expired JWT |
-| **4** | **PASS** | `groupA.remediation.test.js`: 1st `whiteboard_clear` emitted `permission_denied: FORBIDDEN_ROLE` (stayed connected); 6 rapid attempts disconnected with `auth_error: FORBIDDEN_ABUSE` |
-| **5** | **NOT TESTED** | Code enforces JWT `socket.data.user.instituteId`, explicit spoof test not run |
-| **6** | **NOT TESTED** | Runtime login invalid-password test not run |
-| **7** | **PASS** | `security.phase2.test.js`: `TR-101` blocked `403` on `DC`'s session; `groupA.remediation.test.js`: `DASHBOARD` socket blocked from `join_class` (`FORBIDDEN_DASHBOARD_SCOPE`) |
-| **8** | **PASS** | `groupA.remediation.test.js`: Worker B (`:5052`) `remove-student` disconnected Worker A (`:5051`) socket & blocked `stream-token` (`403 REMOVED_FROM_CLASS`); re-approval on Worker B allowed `stream-token` (`200`) on Worker A |
-| **9** | **NOT TESTED** | `5m` expiry wired, not runtime-tested |
-| **10** | **PASS** | `security.phase2.test.js` (`401` after `/api/auth/logout`) & `groupA.remediation.test.js` (`403 REMOVED_FROM_CLASS` after removal) |
-| **11** | **NOT TESTED** | `attachStreamTokenReconnect` wired in frontend, not runtime-tested |
-| **12** | **PASS** | `security.phase2.test.js`: `429` duplicate slot rejection, `renewStreamSlot` true/false stale check, and `releaseStreamSlot` |
-| **13** | **PASS** | `security.phase2.test.js`: `/native-stream` HTTP `401` on missing & `socket_stream` token |
-| **14** | **PASS** | `security.phase2.test.js`: Student `POST /screen-frame` `403` |
-| **15** | **PASS** | `security.phase2.test.js`: Missing JWT `401`, student `POST /notes/upload` `403` |
-| **16** | **PASS (Approved)** | `groupA.remediation.test.js`: Approved `RW-7313` `video_frame` relayed to trainer |
-| **17** | **PASS (Muted)** | `groupA.remediation.test.js`: Muted `RW-7313` `pcm_audio` dropped on server |
-| **18** | **PASS** | `groupA.remediation.test.js`: Muted `RW-7313` `pcm_audio` dropped while `video_frame` relayed to trainer |
-| **19** | **PASS (Moderation)** | `groupA.remediation.test.js`: `DC` `respond-join`, `mute-student`, `remove-student` succeeded `200` |
-| **20** | **NOT TESTED** | Event isolation not runtime-tested |
-| **21** | **PASS** | `security.phase2.test.js`: `POST /api/auth/logout` persisted `RevokedToken` & blocked subsequent `/api/sessions` (`401`) |
-| **22** | **NOT TESTED** | Worker restart persistence not runtime-tested |
-| **23** | **NOT TESTED — OUTSIDE GROUP A** | Password migration excluded from Group A execution |
-| **24** | **NOT TESTED** | Trainer login regression not executed |
-| **25** | **PASS (Eligibility)** | `groupA.remediation.test.js`: Offline `TEST-STU-OFFLINE` rejected `403 ONLINE_BATCH_REQUIRED`; online `TEST-STU-ONLINE` allowed `200` |
-| **26** | **NOT TESTED** | Full classroom E2E workflow regression not executed |
-| **27** | **NOT TESTED — OUTSIDE GROUP A** | Android APK build/device test excluded from Group A |
-| **28** | **NOT TESTED — OUTSIDE GROUP A** | Android APK build/device test excluded from Group A |
-| **29** | **NOT TESTED — OUTSIDE GROUP A** | Frontend/APK version modal excluded from Group A (backend `GET /api/app/version` `200` passed) |
-| **30** | **NOT TESTED — OUTSIDE GROUP A** | Hostinger staging & 30–50 load benchmark excluded from Group A |
-| **31** | **PASS** | `groupA.remediation.test.js`: Multi-worker concurrent `remove-student` + `respond-join (approved: true)` on Worker B converged cleanly on Worker A |
-| **32** | **PASS** | `groupA.remediation.test.js`: Outage worker returned `503` on REST & `/native-stream`; existing socket received `auth_error: AUTH_VERIFICATION_UNAVAILABLE` and disconnected on `break_sync`; recovered cleanly after `recover_sync` |
+## 4. Remaining Group A Gaps
+1. **Runtime Handler Coverage**: 29 of 40 Socket.IO handlers have code-inspection verification only (`NOT TESTED` at runtime).
+2. **Case 31 & 32 Fault Simulation**: Mid-`find()` Change Stream `insert`/`delete` race injection, live mid-session MongoDB Atlas disconnect, `!isSecurityIndexesVerified()` mid-run toggle, and live invalid-`resumeAfter` Change Stream oplog error remain untested at runtime.
+3. **Outside Group A**: Groups B, C (`versionCode 7` APK + client `/api/app/version` prompt), and D (Hostinger staging & 30–50 load) remain open; system is **not** production-ready.

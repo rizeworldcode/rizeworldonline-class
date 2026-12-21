@@ -2337,6 +2337,17 @@ async function applyAuthoritativeRevocationSnapshot() {
         delete room.approvedStudents[pKey];
         await disconnectParticipantEverywhere(rId, pKey, 'You have been removed from the live class by the trainer.');
       }
+
+      // Sync approvedStudentIds from Session so re-approvals on another worker take effect locally
+      const sessDoc = await Session.collection.findOne({ sessionId: rId }, { projection: { approvedStudentIds: 1 } }).catch(() => null);
+      if (sessDoc && Array.isArray(sessDoc.approvedStudentIds)) {
+        for (const apId of sessDoc.approvedStudentIds) {
+          const apKey = normId(apId);
+          if (apKey && !activeSet.has(apKey)) {
+            room.approvedStudents[apKey] = true;
+          }
+        }
+      }
     }
 
     revocationSyncHealthy = true;
@@ -2732,12 +2743,16 @@ async function processJoinDecision(sessionId, studentId, approved) {
     if (room.mutedStudents) delete room.mutedStudents[sKey];
     if (isMongoConnected && sessionId && sKey) {
       await RoomRevocation.deleteOne({ sessionId: normId(sessionId), participantId: sKey }).catch(() => {});
+      await Session.collection.updateOne({ sessionId }, { $addToSet: { approvedStudentIds: sKey } }).catch(() => {});
     }
   } else {
     room.rejectedStudents[studentId] = true;
     room.rejectedStudents[sKey] = true;
     delete room.approvedStudents[studentId];
     delete room.approvedStudents[sKey];
+    if (isMongoConnected && sessionId && sKey) {
+      await Session.collection.updateOne({ sessionId }, { $pull: { approvedStudentIds: sKey } }).catch(() => {});
+    }
   }
 
   broadcastPendingRequests(sessionId);
@@ -2868,6 +2883,7 @@ async function removeStudentFromRoom(sessionId, studentId, removedBy = '') {
       { $set: { sessionId: normId(rId), participantId: sKey, role: 'student', removedBy: normId(removedBy), removedAt: new Date() } },
       { upsert: true }
     ).catch(() => {});
+    await Session.collection.updateOne({ sessionId: rId }, { $pull: { approvedStudentIds: sKey } }).catch(() => {});
   }
 
   const kickPayload = {
@@ -3620,6 +3636,12 @@ io.on('connection', (socket) => {
     socket.user = user;
 
     const room = getOrCreateLiveRoom(targetRoomId);
+    if (!isTrainerUser && isMongoConnected) {
+      const sessDoc = await Session.collection.findOne({ sessionId: targetRoomId }, { projection: { approvedStudentIds: 1 } }).catch(() => null);
+      if (sessDoc && Array.isArray(sessDoc.approvedStudentIds) && sessDoc.approvedStudentIds.includes(user.instituteId) && !room.removedStudents?.[user.instituteId]) {
+        room.approvedStudents[user.instituteId] = true;
+      }
+    }
 
     if (isTrainerUser) {
       room.trainerSocketId = socket.id;
