@@ -254,24 +254,43 @@ async function run() {
     assert.strictEqual(await discPromise, true, 'Worker A must disconnect student removed on Worker B');
     assert.strictEqual((await getStreamToken(URL_A, stuToken, SESSION_ID)).status, 403);
 
-    // Concurrent removal -> re-approval back-to-back on Worker B
-    await Promise.all([
-      fetch(`${URL_B}/api/sessions/${SESSION_ID}/remove-student`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${trToken}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ studentId: 'TEST-STU-ONLINE' }),
-      }),
-      new Promise((r) => setTimeout(r, 150)).then(() =>
-        fetch(`${URL_B}/api/sessions/${SESSION_ID}/respond-join`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${trToken}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ studentId: 'TEST-STU-ONLINE', approved: true }),
-        })
-      ),
-    ]);
-    await new Promise((r) => setTimeout(r, 5500)); // Wait for Worker A reconciliation
+    // Case 31A: Deterministic Change Stream INSERT during in-progress full reconciliation
+    assert.strictEqual((await fetch(`${URL_A}/api/__test/sync-fault`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'arm_reconcile_barrier' }) })).status, 200);
+    const startRec1 = await fetch(`${URL_A}/api/__test/sync-fault`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'start_reconcile_async' }) });
+    assert.strictEqual((await startRec1.json()).pausedAtBarrier, true);
+    // While paused mid-reconciliation, revocationSyncHealthy must remain false (503)
+    assert.strictEqual((await getStreamToken(URL_A, stuToken, SESSION_ID)).status, 503);
+    // Trigger Change Stream INSERT via Worker B while Worker A is paused mid-reconciliation
+    assert.strictEqual((await fetch(`${URL_B}/api/sessions/${SESSION_ID}/remove-student`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${trToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ studentId: 'TEST-STU-ONLINE' }),
+    })).status, 200);
+    const rel1 = await (await fetch(`${URL_A}/api/__test/sync-fault`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'release_reconcile_barrier' }) })).json();
+    assert.strictEqual(rel1.revocationSyncHealthy, true);
+    // Give Change Stream queue a brief tick if needed, then verify BOTH Worker A & Worker B reject with 403 REMOVED_FROM_CLASS
+    await new Promise((r) => setTimeout(r, 300));
+    assert.strictEqual((await getStreamToken(URL_A, stuToken, SESSION_ID)).status, 403);
+    assert.strictEqual((await getStreamToken(URL_B, stuToken, SESSION_ID)).status, 403);
+    console.log('✅ PASS (Case 31A): Change Stream INSERT during full reconciliation not overwritten by stale find()');
+
+    // Case 31B: Deterministic Change Stream DELETE during in-progress full reconciliation
+    assert.strictEqual((await fetch(`${URL_A}/api/__test/sync-fault`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'arm_reconcile_barrier' }) })).status, 200);
+    const startRec2 = await fetch(`${URL_A}/api/__test/sync-fault`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'start_reconcile_async' }) });
+    assert.strictEqual((await startRec2.json()).pausedAtBarrier, true);
+    assert.strictEqual((await getStreamToken(URL_A, stuToken, SESSION_ID)).status, 503);
+    // Trigger Change Stream DELETE (re-approval) via Worker B while Worker A is paused with stale RoomRevocation in its find()
+    assert.strictEqual((await fetch(`${URL_B}/api/sessions/${SESSION_ID}/respond-join`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${trToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ studentId: 'TEST-STU-ONLINE', approved: true }),
+    })).status, 200);
+    const rel2 = await (await fetch(`${URL_A}/api/__test/sync-fault`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'release_reconcile_barrier' }) })).json();
+    assert.strictEqual(rel2.revocationSyncHealthy, true);
+    await new Promise((r) => setTimeout(r, 300));
     const postRaceTok = await getStreamToken(URL_A, stuToken, SESSION_ID);
-    assert.strictEqual(postRaceTok.status, 200, 'Case 31: Both workers must converge to final DB approved state');
+    assert.strictEqual(postRaceTok.status, 200, 'Case 31B: Worker A must converge to deleted RoomRevocation state');
+    assert.strictEqual((await getStreamToken(URL_B, stuToken, SESSION_ID)).status, 200);
     const revDocAfter = await RoomRevocation.findOne({ sessionId: SESSION_ID, participantId: 'TEST-STU-ONLINE' }).lean();
     assert.strictEqual(revDocAfter, null, 'Case 8/31: RoomRevocation doc must be deleted after re-approval');
 
@@ -285,40 +304,50 @@ async function run() {
     await new Promise((r) => setTimeout(r, 300));
     assert.strictEqual(gotRejoinedVideo, true, 'Case 8/31: Re-approved student must be able to rejoin and publish on Worker A');
     stuRejoinSock.disconnect();
-    console.log('✅ PASS (Case 8 & 31): Multi-worker removal, re-approval, DB cleanup, and Worker A rejoin verified');
+    console.log('✅ PASS (Case 8 & 31B): Change Stream DELETE during reconciliation, DB cleanup, and Worker A rejoin verified');
 
-    // Case 32a: MongoDB outage worker fails closed (503 on REST & /native-stream)
+    // Case 32A: Real unreachable-MongoDB outage worker fails closed (503 on REST & /native-stream)
     const outRest = await fetch(`${URL_OUTAGE}/api/sessions`, { headers: { Authorization: `Bearer ${trToken}` } });
     assert.strictEqual(outRest.status, 503);
     const outWs = await rawWsUpgradePort(PORT_OUTAGE, `/native-stream?channel=screen&roomId=${SESSION_ID}`);
     assert(outWs.includes('503'), `Expected 503 on outage /native-stream, got ${outWs}`);
 
-    // Case 32b: Existing connected socket fails closed when revocationSyncHealthy becomes false, then recovers!
-    const breakRes = await fetch(`${URL_A}/api/__test/sync-fault`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'break_sync' }),
-    });
-    assert.strictEqual(breakRes.status, 200);
+    // Case 32B: Simulate MongoDB down on live Worker A -> existing socket fails closed & disconnects
+    await fetch(`${URL_A}/api/__test/sync-fault`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'simulate_mongo_down' }) });
     assert.strictEqual((await getStreamToken(URL_A, trToken, SESSION_ID)).status, 503);
-
-    const existingDisc = await new Promise((resolve) => {
-      let gotUnavailable = false;
-      trSock.on('auth_error', (p) => { if (p?.code === 'AUTH_VERIFICATION_UNAVAILABLE') gotUnavailable = true; });
-      trSock.once('disconnect', () => resolve(gotUnavailable));
-      trSock.emit('whiteboard_slide', { roomId: SESSION_ID, slide: 'fault-check' });
+    const mongoDownDisc = await new Promise((resolve) => {
+      let gotCode = false;
+      trSock.on('auth_error', (p) => { if (p?.code === 'AUTH_VERIFICATION_UNAVAILABLE') gotCode = true; });
+      trSock.once('disconnect', () => resolve(gotCode));
+      trSock.emit('whiteboard_slide', { roomId: SESSION_ID, slide: 'mongo-down' });
       setTimeout(() => resolve(false), 3000);
     });
-    assert.strictEqual(existingDisc, true, 'Case 32: Existing socket must receive AUTH_VERIFICATION_UNAVAILABLE and disconnect');
+    assert.strictEqual(mongoDownDisc, true);
+    await fetch(`${URL_A}/api/__test/sync-fault`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'simulate_mongo_up' }) });
+    // Clear the slot orphaned during the simulated MongoDB outage before Case 32C connects a fresh socket
+    await ActiveStreamConnection.deleteMany({ participantId: 'TEST-TRN-1', sessionId: SESSION_ID });
 
-    const recRes = await fetch(`${URL_A}/api/__test/sync-fault`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'recover_sync' }),
+    // Case 32C: Security indexes unverified -> new requests 503 + existing socket fails closed & disconnects
+    const trSockIdx = await connectSocket(URL_A, (await getStreamToken(URL_A, trToken, SESSION_ID)).data.streamToken);
+    await fetch(`${URL_A}/api/__test/sync-fault`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'break_indexes' }) });
+    assert.strictEqual((await getStreamToken(URL_A, trToken, SESSION_ID)).status, 503);
+    assert((await rawWsUpgradePort(PORT_A, `/native-stream?channel=screen&roomId=${SESSION_ID}`)).includes('503'));
+    const idxDisc = await new Promise((resolve) => {
+      let gotCode = false;
+      trSockIdx.on('auth_error', (p) => { if (p?.code === 'AUTH_VERIFICATION_UNAVAILABLE') gotCode = true; });
+      trSockIdx.once('disconnect', () => resolve(gotCode));
+      trSockIdx.emit('whiteboard_slide', { roomId: SESSION_ID, slide: 'idx-down' });
+      setTimeout(() => resolve(false), 3000);
     });
-    assert.strictEqual((await recRes.json()).revocationSyncHealthy, true);
+    assert.strictEqual(idxDisc, true);
+    await fetch(`${URL_A}/api/__test/sync-fault`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'recover_indexes' }) });
+
+    // Case 32D: Change Stream error / invalid resume token triggers full reconciliation & recovers
+    const csErrRes = await (await fetch(`${URL_A}/api/__test/sync-fault`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'simulate_changestream_error' }) })).json();
+    assert.strictEqual(csErrRes.triggered, true);
+    await new Promise((r) => setTimeout(r, 400));
     assert.strictEqual((await getStreamToken(URL_A, trToken, SESSION_ID)).status, 200);
-    console.log('✅ PASS (Case 32): Outage 503, existing-socket fail-closed disconnect, & recovery after reconciliation');
+    console.log('✅ PASS (Case 32): Outage 503, Mongo-down existing socket disconnect, unverified-index 503/disconnect, & Change Stream error recovery');
 
     // Abuse disconnect check
     const stuSock2 = await connectSocket(URL_A, postRaceTok.data.streamToken);

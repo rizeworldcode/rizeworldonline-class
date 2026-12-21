@@ -1023,6 +1023,48 @@ if (process.env.NODE_ENV === 'test' && process.env.ENABLE_GROUPA_FAULT_HOOK === 
       const ok = await reconcileRoomRevocationsFromDb();
       return res.json({ success: ok, revocationSyncHealthy });
     }
+    if (action === 'break_indexes') {
+      await ensureSecurityIndexes(false);
+      return res.json({ success: true, securityIndexesVerified: isSecurityIndexesVerified() });
+    }
+    if (action === 'recover_indexes') {
+      const ok = await ensureSecurityIndexes(true);
+      return res.json({ success: ok, securityIndexesVerified: isSecurityIndexesVerified() });
+    }
+    if (action === 'simulate_mongo_down') {
+      isMongoConnected = false;
+      return res.json({ success: true, isMongoConnected });
+    }
+    if (action === 'simulate_mongo_up') {
+      isMongoConnected = true;
+      return res.json({ success: true, isMongoConnected });
+    }
+    if (action === 'simulate_changestream_error') {
+      if (roomRevocationChangeStream) {
+        roomRevocationChangeStream.emit('error', new Error('Simulated invalid resume token'));
+        return res.json({ success: true, triggered: true });
+      }
+      return res.json({ success: false, triggered: false });
+    }
+    if (action === 'arm_reconcile_barrier') {
+      revocationSyncHealthy = false;
+      testReconcileGate = {};
+      testReconcileGate.started = new Promise((resolve) => { testReconcileGate.markStarted = resolve; });
+      testReconcileGate.releasePromise = new Promise((resolve) => { testReconcileGate.release = resolve; });
+      return res.json({ success: true, revocationSyncHealthy });
+    }
+    if (action === 'start_reconcile_async') {
+      const donePromise = reconcileRoomRevocationsFromDb();
+      if (testReconcileGate?.started) await testReconcileGate.started;
+      testReconcileGate.donePromise = donePromise;
+      return res.json({ success: true, pausedAtBarrier: true, revocationSyncHealthy });
+    }
+    if (action === 'release_reconcile_barrier') {
+      if (testReconcileGate?.release) testReconcileGate.release();
+      if (testReconcileGate?.donePromise) await testReconcileGate.donePromise;
+      testReconcileGate = null;
+      return res.json({ success: true, revocationSyncHealthy });
+    }
     return res.status(400).json({ success: false });
   });
 }
@@ -2285,6 +2327,7 @@ let revocationSyncHealthy = false;
 let roomRevocationChangeStream = null;
 let roomRevocationResumeToken = null;
 let revocationSyncQueue = Promise.resolve();
+let testReconcileGate = null;
 
 function enqueueRevocationSync(taskFn) {
   revocationSyncQueue = revocationSyncQueue
@@ -2304,6 +2347,10 @@ async function applyAuthoritativeRevocationSnapshot() {
   }
   try {
     const docs = await RoomRevocation.find({}).lean();
+    if (testReconcileGate && testReconcileGate.releasePromise) {
+      if (testReconcileGate.markStarted) testReconcileGate.markStarted();
+      await testReconcileGate.releasePromise;
+    }
     const nextBySession = new Map();
     for (const doc of docs) {
       const sKey = normId(doc.sessionId);
@@ -4057,18 +4104,20 @@ io.on('connection', (socket) => {
     const rId = roomId || socket.roomId || socket.data.streamSessionId;
     const user = socket.data.user;
     if (!user || !frame || socket.data.streamSessionId === 'DASHBOARD') return;
-    const room = getOrCreateLiveRoom(rId);
     const sKey = user.instituteId;
     if (user.role !== 'trainer') {
-      if (room.removedStudents?.[sKey]) {
+      const existingRoom = liveRooms[rId];
+      if (existingRoom?.removedStudents?.[sKey]) {
         socket.disconnect(true);
         return;
       }
-      if (!room.approvedStudents?.[sKey]) {
+      if (!existingRoom?.approvedStudents?.[sKey]) {
         recordSocketPermissionDenial(socket, 'APPROVAL_REQUIRED', 'Approval required to publish camera.');
         return;
       }
-    } else {
+    }
+    const room = getOrCreateLiveRoom(rId);
+    if (user.role === 'trainer') {
       room.trainerCameraOn = true;
       room.latestTrainerVideoFrame = frame;
     }
@@ -4090,9 +4139,10 @@ io.on('connection', (socket) => {
     const rId = roomId || socket.roomId || socket.data.streamSessionId;
     const user = socket.data.user;
     if (!user || socket.data.streamSessionId === 'DASHBOARD') return;
-    const room = getOrCreateLiveRoom(rId);
     const sKey = user.instituteId;
-    if (user.role !== 'trainer' && (room.removedStudents?.[sKey] || !room.approvedStudents?.[sKey])) return;
+    const existingRoom = liveRooms[rId];
+    if (user.role !== 'trainer' && (!existingRoom || existingRoom.removedStudents?.[sKey] || !existingRoom.approvedStudents?.[sKey])) return;
+    const room = getOrCreateLiveRoom(rId);
     const effectiveMicOn = user.role !== 'trainer' && room.mutedStudents?.[sKey] ? false : isMicOn;
     if (user.role === 'trainer') {
       if (typeof effectiveMicOn === 'boolean') room.trainerMicOn = effectiveMicOn;
@@ -4393,8 +4443,13 @@ voiceNs.on('connection', (vSocket) => {
   }, 15000);
 
   vSocket.on('join_voice', ({ roomId } = {}) => {
+    if (!isMongoConnected || !isSecurityIndexesVerified() || !revocationSyncHealthy) {
+      vSocket.emit('auth_error', { code: 'AUTH_VERIFICATION_UNAVAILABLE', message: 'Authorization unavailable.' });
+      vSocket.disconnect(true);
+      return;
+    }
     const rId = String(roomId || streamSessionId || '').trim();
-    if (!rId || normId(rId) !== normId(streamSessionId)) return;
+    if (!rId || normId(rId) !== normId(streamSessionId) || normId(rId) === 'DASHBOARD') return;
     const nextPeerKey = authUser.instituteId;
     if (vSocket.roomId && vSocket.peerKey) {
       markVoiceUserActive(vSocket.roomId, vSocket.peerKey, -1);
@@ -4425,6 +4480,11 @@ voiceNs.on('connection', (vSocket) => {
   });
 
   vSocket.on('pcm_audio', ({ roomId, pcm, sr, webrtcOwnerId } = {}) => {
+    if (!isMongoConnected || !isSecurityIndexesVerified() || !revocationSyncHealthy) {
+      vSocket.emit('auth_error', { code: 'AUTH_VERIFICATION_UNAVAILABLE', message: 'Authorization unavailable.' });
+      vSocket.disconnect(true);
+      return;
+    }
     const rId = roomId || vSocket.roomId || streamSessionId;
     const room = liveRooms[rId];
     const sKey = authUser.instituteId;
@@ -4450,6 +4510,11 @@ voiceNs.on('connection', (vSocket) => {
   });
 
   vSocket.on('audio_chunk', ({ roomId, audio } = {}) => {
+    if (!isMongoConnected || !isSecurityIndexesVerified() || !revocationSyncHealthy) {
+      vSocket.emit('auth_error', { code: 'AUTH_VERIFICATION_UNAVAILABLE', message: 'Authorization unavailable.' });
+      vSocket.disconnect(true);
+      return;
+    }
     const rId = roomId || vSocket.roomId || streamSessionId;
     const room = liveRooms[rId];
     const sKey = authUser.instituteId;

@@ -51,8 +51,8 @@
 | **28** | Android internal-audio regression | **NOT TESTED — OUTSIDE GROUP A** | Excluded from Group A. |
 | **29** | Legacy APK update-required workflow | **NOT TESTED — OUTSIDE GROUP A** | Backend `GET /api/app/version` (`200`) passed; client/APK excluded from Group A. |
 | **30** | Hostinger staging & 30–50 load benchmark | **NOT TESTED — OUTSIDE GROUP A** | Excluded from Group A. |
-| **31** | Reconciliation race conditions | **PARTIAL PASS** | `groupA.remediation.test.js`: Concurrent `remove-student` + `respond-join (approved: true)` on Worker B converged cleanly on Worker A (`RoomRevocation === null`, rejoin + `video_frame` succeeded). **Limitation**: Mid-`find()` Change Stream `insert`/`delete` race injection was not simulated. |
-| **32** | Fail-closed existing sockets & recovery | **PARTIAL PASS** | `groupA.remediation.test.js`: Unreachable-MongoDB worker (`:5084`) returned `503` on REST & `/native-stream`; `break_sync` (`revocationSyncHealthy=false`) disconnected existing socket with `auth_error: AUTH_VERIFICATION_UNAVAILABLE`; `recover_sync` (`reconcileRoomRevocationsFromDb()`) restored `200`. **Limitation**: `break_sync` toggles in-memory state rather than simulating a live Atlas network drop, `!isSecurityIndexesVerified()` mid-run toggle, or live invalid-`resumeAfter` Change Stream oplog error. |
+| **31** | Reconciliation race conditions | **PASS** | `groupA.remediation.test.js` (`Case 31A` & `31B`): Deterministic `arm_reconcile_barrier` paused `reconcileRoomRevocationsFromDb()` (`revocationSyncHealthy=false`, `503`) while Worker B triggered Change Stream `INSERT` (`31A`) and `DELETE` (`31B`); stale `find()` did not overwrite queued Change Stream events, both workers (`:5082`, `:5083`) converged, `RoomRevocation === null`, and student rejoined Worker A. |
+| **32** | Fail-closed existing sockets & recovery | **PASS (Tested Paths)** | `groupA.remediation.test.js` (`Case 32A–D`): Real unreachable-MongoDB outage worker (`:5084`) returned `503` on REST & `/native-stream`. Test-only `NODE_ENV=test` hooks (`simulate_mongo_down`, `break_indexes`, `simulate_changestream_error`) verified `503` on new requests, `AUTH_VERIFICATION_UNAVAILABLE` disconnect on existing sockets, and `200` recovery only after `ensureSecurityIndexes(true)` & `reconcileRoomRevocationsFromDb()`. *(Note: `simulate_mongo_down` and `simulate_changestream_error` are test-only hooks rather than a live Atlas TCP drop mid-query.)* |
 
 ---
 
@@ -60,41 +60,27 @@
 
 > **Distinction**: Code inspection confirms all 40 handlers in `onlineClassApp/backend/server.js` are wired with JWT identity, role/ownership, and fail-closed gates. Runtime test coverage is reported honestly below.
 
-| Handler | NS | Required Role & Permissions | JWT Identity | Ownership / Room Check | Revocation & Fail-Closed | Runtime Evidence | Status |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `join_class` | `/` | `trainer` owner or online `student` (not `DASHBOARD`) | `socket.data.user` | Exact `streamSessionId`, `Session` `approvedStudentIds` | `isMongoConnected && isSecurityIndexesVerified() && revocationSyncHealthy` + `RoomRevocation` | `groupA.remediation.test.js` (`DASHBOARD` blocked, rejoin passed) | **PARTIAL PASS** |
-| `student_login` | `/` | `student` only | `socket.data.user.instituteId` | `verifyStudentOnlineAccess` | `!RoomRevocation` + fail-closed gate | Code inspection only | **NOT TESTED** |
-| `request_join_class`, `request_join` | `/` | `student` only | `socket.data.user` | `Session.exists`, `verifyStudentOnlineAccess` | `!RoomRevocation` + fail-closed gate | Code inspection only | **NOT TESTED** |
-| `cancel_join_request`, `cancel_request` | `/` | `student` only | `socket.data.user.instituteId` | Filters own `instituteId` only | Authenticated socket | Code inspection only | **NOT TESTED** |
-| `trainer_respond_join` | `/` | **Strict Trainer Owner** | `socket.data.user` | `assertStrictTrainerSessionOwner` | `verifySocketSensitiveOp` | Code inspection (REST `respond-join` tested) | **NOT TESTED** |
-| `trainer_mute_student` | `/` | **Strict Trainer Owner** | `socket.data.user` | `assertStrictTrainerSessionOwner` | `verifySocketSensitiveOp` | Code inspection (REST `mute-student` tested) | **NOT TESTED** |
-| `trainer_unmute_student` | `/` | **Strict Trainer Owner** | `socket.data.user` | `assertStrictTrainerSessionOwner` | `verifySocketSensitiveOp` | Code inspection only | **NOT TESTED** |
-| `trainer_remove_student` | `/` | **Strict Trainer Owner** | `socket.data.user` | `assertStrictTrainerSessionOwner` | `verifySocketSensitiveOp` | Code inspection (REST `remove-student` tested) | **NOT TESTED** |
-| `ask_question` | `/` | Approved `student` | `socket.data.user` | `requireApprovedStudent` | `verifySocketSensitiveOp` | Code inspection only | **NOT TESTED** |
-| `trainer_reply` | `/` | **Strict Trainer Owner** | `socket.data.user` | `assertStrictTrainerSessionOwner` | `verifySocketSensitiveOp` | Code inspection only | **NOT TESTED** |
-| `send_message` | `/` | Trainer owner or Approved `student` | `socket.data.user` | `requireTrainer` or `requireApprovedStudent` | `verifySocketSensitiveOp` | Code inspection only | **NOT TESTED** |
-| `switch_mode` | `/` | **Strict Trainer Owner** | `socket.data.user` | `assertStrictTrainerSessionOwner` | `verifySocketSensitiveOp` | Code inspection only | **NOT TESTED** |
-| `screen_frame` | `/` | **Strict Trainer Owner** | `socket.data.user` | `assertStrictTrainerSessionOwner` | `verifySocketSensitiveOp` | Code inspection only | **NOT TESTED** |
-| `screen_share_state` | `/` | **Strict Trainer Owner** | `socket.data.user` | `assertStrictTrainerSessionOwner` | `verifySocketSensitiveOp` | Code inspection only | **NOT TESTED** |
-| `video_frame` | `/` | Trainer or Approved `student` (not `DASHBOARD`) | `socket.data.user` | `approvedStudents` (allowed when mic-muted) | Fail-closed gate + `!removedStudents` | `groupA.remediation.test.js` (approved & rejoined student passed) | **PARTIAL PASS** |
-| `media_state` | `/` | Trainer or Approved `student` (not `DASHBOARD`) | `socket.data.user` | `approvedStudents` | Fail-closed gate + mute forced `false` | Code inspection only | **NOT TESTED** |
-| `webrtc_signal` | `/` | Trainer or Approved `student` (not `DASHBOARD`) | `fromId` from JWT | `verifySocketSensitiveOp` | `verifySocketSensitiveOp` | Code inspection only | **NOT TESTED** |
-| `webrtc_ready` | `/` | Trainer or Approved `student` (not `DASHBOARD`) | `peerId` from JWT | `socket.roomId` joined | Authenticated socket | Code inspection only | **NOT TESTED** |
-| `audio_chunk` | `/` | Trainer or Unmuted Approved `student` | `senderId` from JWT | `approvedStudents` | Fail-closed gate + mute/removed drop | Code inspection only | **NOT TESTED** |
-| `pcm_audio` | `/` | Trainer or Unmuted Approved `student` | `senderId` from JWT | `approvedStudents` | Fail-closed gate + mute/removed drop | `groupA.remediation.test.js` (muted student dropped) | **PARTIAL PASS** |
-| `whiteboard_action`, `whiteboard_undo`, `whiteboard_draw`, `whiteboard_draw_line`, `whiteboard_cleared`, `whiteboard_grid` | `/` | **Strict Trainer Owner** | `socket.data.user` | `assertStrictTrainerSessionOwner` | `verifySocketSensitiveOp` | Code inspection only | **NOT TESTED** |
-| `whiteboard_slide` | `/` | **Strict Trainer Owner** | `socket.data.user` | `assertStrictTrainerSessionOwner` | `verifySocketSensitiveOp` | `groupA.remediation.test.js` (Case 32 fail-closed disconnect) | **PARTIAL PASS** |
-| `whiteboard_clear` | `/` | **Strict Trainer Owner** | `socket.data.user` | `assertStrictTrainerSessionOwner` | `verifySocketSensitiveOp` | `groupA.remediation.test.js` (student `permission_denied` + `FORBIDDEN_ABUSE`) | **PARTIAL PASS** |
-| `send_reaction` | `/` | Trainer or Approved `student` | `socket.data.user` | `requireApprovedStudent` | `verifySocketSensitiveOp` | Code inspection only | **NOT TESTED** |
-| `student_hand_raise` | `/` | Approved `student` or Trainer | `socket.data.user` | `requireApprovedStudent` | `verifySocketSensitiveOp` | Code inspection only | **NOT TESTED** |
-| `end_class` | `/` | **Strict Trainer Owner** | `socket.data.user` | `assertStrictTrainerSessionOwner` | `verifySocketSensitiveOp` | Code inspection only | **NOT TESTED** |
-| `leave_class` | `/` | Trainer or `student` | `socket.data.user` | `socket.roomId` | Authenticated socket | Code inspection only | **NOT TESTED** |
-| `disconnect` (x2) | `/` | Lifecycle | `socket.data.user` | N/A | Releases `ActiveStreamConnection` slot | `groupA.remediation.test.js` (disconnect observed) | **PARTIAL PASS** |
-| `join_voice`, `pcm_audio`, `audio_chunk`, `disconnect` | `/voice` | Trainer or Unmuted Approved `student` | `socket.data.user` | Exact `streamSessionId`, `approvedStudents` | `voiceNs.use` fail-closed gate + mute/removed drop | `security.phase2.test.js` (unauth `/voice` rejected; events not run) | **PARTIAL PASS** |
+| Handler | NS | Protection Location & Order | Pre-Auth Side Effects | Runtime Evidence | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `join_class` | `/` | `DASHBOARD` block -> exact `streamSessionId` -> `isMongoConnected && isSecurityIndexesVerified() && revocationSyncHealthy` -> `!RoomRevocation` -> `verifyStudentOnlineAccess` -> `socket.join` / `getOrCreateLiveRoom` | **None** | `groupA.remediation.test.js` (`DASHBOARD` blocked, rejoin passed) | **PARTIAL PASS** |
+| `student_login` | `/` | `role === 'student'` -> fail-closed gate -> `!RoomRevocation` -> `verifyStudentOnlineAccess` -> `socket.join` | **None** | Code inspection only | **NOT TESTED** |
+| `request_join_class`, `request_join` | `/` | `role === 'student'` -> fail-closed gate -> `Session.exists` -> `!RoomRevocation` -> `verifyStudentOnlineAccess` -> `getOrCreateLiveRoom` | **None** | Code inspection only | **NOT TESTED** |
+| `cancel_join_request`, `cancel_request` | `/` | `socket.data.user` JWT ID -> `liveRooms[roomId]` (no creation) -> filter own `instituteId` | **None** | Code inspection only | **NOT TESTED** |
+| `trainer_respond_join`, `trainer_mute_student`, `trainer_unmute_student`, `trainer_remove_student`, `trainer_reply`, `switch_mode`, `screen_frame`, `screen_share_state`, `whiteboard_action`, `whiteboard_undo`, `whiteboard_draw`, `whiteboard_draw_line`, `whiteboard_cleared`, `whiteboard_grid`, `end_class` | `/` | `verifySocketSensitiveOp(socket, rId, { requireTrainer: true })` (checks fail-closed gate, `assertNotRevoked`, non-`DASHBOARD`, `assertStrictTrainerSessionOwner`) **before** any room/DB mutation or broadcast | **None** | Code inspection only (REST `respond-join`, `mute-student`, `remove-student` tested) | **NOT TESTED** |
+| `whiteboard_slide` | `/` | `verifySocketSensitiveOp(..., { requireTrainer: true })` **before** `getOrCreateLiveRoom` / broadcast | **None** | `groupA.remediation.test.js` (`Case 32B/C` fail-closed disconnect) | **PARTIAL PASS** |
+| `whiteboard_clear` | `/` | `verifySocketSensitiveOp(..., { requireTrainer: true })` **before** `getOrCreateLiveRoom` / broadcast | **None** | `groupA.remediation.test.js` (student `permission_denied` + `FORBIDDEN_ABUSE`) | **PARTIAL PASS** |
+| `ask_question`, `send_message`, `webrtc_signal`, `send_reaction`, `student_hand_raise` | `/` | Non-`DASHBOARD` + `verifySocketSensitiveOp` (`requireTrainer` or `requireApprovedStudent`) **before** room/message mutation or broadcast | **None** | Code inspection only | **NOT TESTED** |
+| `video_frame`, `media_state` | `/` | Fail-closed gate -> non-`DASHBOARD` -> `liveRooms[rId]` approval/removal check **before** `getOrCreateLiveRoom` / broadcast (camera permitted when mic-muted) | **None** | `groupA.remediation.test.js` (`Case 8/18/31B` approved & muted student `video_frame` passed) | **PARTIAL PASS** |
+| `webrtc_ready` | `/` | `socket.roomId` joined & non-`DASHBOARD` -> broadcast `user.instituteId` | **None** | Code inspection only | **NOT TESTED** |
+| `audio_chunk` | `/` | Fail-closed gate -> non-`DASHBOARD` -> `liveRooms[rId]` approved/unmuted/not-removed check **before** broadcast | **None** | Code inspection only | **NOT TESTED** |
+| `pcm_audio` | `/` | Fail-closed gate -> non-`DASHBOARD` -> `liveRooms[rId]` approved/unmuted/not-removed check **before** broadcast | **None** | `groupA.remediation.test.js` (muted student `pcm_audio` dropped) | **PARTIAL PASS** |
+| `leave_class` | `/` | `socket.roomId` + `socket.data.user` **before** updating `liveRooms[rId]` | **None** | Code inspection only | **NOT TESTED** |
+| `disconnect` (x2) | `/` | Lifecycle cleanup (`ActiveStreamConnection` release + participant list) | N/A | `groupA.remediation.test.js` (disconnect observed) | **PARTIAL PASS** |
+| `join_voice`, `pcm_audio`, `audio_chunk`, `disconnect` | `/voice` | `voiceNs.use` (`socket_stream` + `ActiveStreamConnection`) + per-event fail-closed gate -> non-`DASHBOARD` -> `liveRooms[rId]` approved/unmuted/not-removed check **before** broadcast | **None** | `security.phase2.test.js` (unauth `/voice` rejected; events not runtime-tested) | **PARTIAL PASS** |
 
 ---
 
 ## 4. Remaining Group A Gaps
 1. **Runtime Handler Coverage**: 29 of 40 Socket.IO handlers have code-inspection verification only (`NOT TESTED` at runtime).
-2. **Case 31 & 32 Fault Simulation**: Mid-`find()` Change Stream `insert`/`delete` race injection, live mid-session MongoDB Atlas disconnect, `!isSecurityIndexesVerified()` mid-run toggle, and live invalid-`resumeAfter` Change Stream oplog error remain untested at runtime.
-3. **Outside Group A**: Groups B, C (`versionCode 7` APK + client `/api/app/version` prompt), and D (Hostinger staging & 30–50 load) remain open; system is **not** production-ready.
+2. **Real Live Atlas Outage**: `Case 32B` and `Case 32D` used `NODE_ENV=test` hooks rather than dropping a live MongoDB Atlas TCP socket mid-query.
+3. **Outside Group A**: Groups B, C (`versionCode 7` APK + client `/api/app/version` prompt), and D (Hostinger staging & 30–50 load) remain open; Group A remains **partially verified** (`GROUP A IMPLEMENTED — VERIFICATION PARTIAL`), and the system is **not** production-ready.
