@@ -17,24 +17,70 @@ if (fs.existsSync(path.join(__dirname, '.env.local'))) {
 const User = require('./models/User');
 const Session = require('./models/Session');
 const Note = require('./models/Note');
+const RevokedToken = require('./models/RevokedToken');
+const RoomRevocation = require('./models/RoomRevocation');
+const ActiveStreamConnection = require('./models/ActiveStreamConnection');
 const { initAuthModels } = require('./models/ExternalModels');
+const {
+  getJwtSecret,
+  signAccessToken,
+  signStreamToken,
+  verifyJwtStrict,
+  ensureSecurityIndexes,
+  isSecurityIndexesVerified,
+  assertNotRevoked,
+  isParticipantRemovedPersistent,
+  reserveStreamSlot,
+  renewStreamSlot,
+  releaseStreamSlot,
+  createRateLimiter,
+} = require('./security/phase2Auth');
 
-const ALLOWED_ORIGINS = [
+const PROD_ALLOWED_ORIGINS = [
   'https://rizeworldclasses.in',
   'https://www.rizeworldclasses.in',
   'https://backend.rizeworldclasses.in',
   'https://appassets.androidplatform.net',
+];
+
+const DEV_ALLOWED_ORIGINS = [
   'http://localhost:5174',
   'http://localhost:5173',
+  'http://localhost:5001',
+  'https://localhost:5443',
   'http://192.168.31.223:5174',
+  'http://192.168.31.19:5001',
+  'http://192.168.31.17:5001',
 ];
+
+const EXTRA_CORS_ORIGINS = String(process.env.CORS_ORIGINS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+const ALLOWED_ORIGINS = [
+  ...PROD_ALLOWED_ORIGINS,
+  ...EXTRA_CORS_ORIGINS,
+  ...(process.env.NODE_ENV === 'production' ? [] : DEV_ALLOWED_ORIGINS),
+];
+
+function isOriginAllowed(origin) {
+  if (!origin) return true; // Native Android / non-browser clients without Origin header
+  if (ALLOWED_ORIGINS.includes(origin)) return true;
+  if (process.env.NODE_ENV !== 'production') {
+    if (/^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?$/i.test(origin)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 const corsOptions = {
   origin: (origin, callback) => {
-    if (!origin || ALLOWED_ORIGINS.includes(origin)) {
+    if (isOriginAllowed(origin)) {
       return callback(null, origin || true);
     }
-    return callback(null, true);
+    return callback(new Error('Origin not allowed by CORS'));
   },
   methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Origin', 'X-Requested-With', 'Content-Type', 'Accept', 'Authorization'],
@@ -47,17 +93,15 @@ app.use(cors(corsOptions));
 app.options('*', cors(corsOptions));
 app.use((req, res, next) => {
   const reqOrigin = req.headers.origin;
-  if (reqOrigin && ALLOWED_ORIGINS.includes(reqOrigin)) {
+  if (reqOrigin && isOriginAllowed(reqOrigin)) {
     res.header('Access-Control-Allow-Origin', reqOrigin);
     res.header('Access-Control-Allow-Credentials', 'true');
-  } else {
-    res.header('Access-Control-Allow-Origin', '*');
   }
   res.header('Access-Control-Allow-Methods', 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS');
   res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
   res.header('Vary', 'Origin');
   if (req.method === 'OPTIONS') {
-    return res.sendStatus(204);
+    return isOriginAllowed(reqOrigin) ? res.sendStatus(204) : res.sendStatus(403);
   }
   next();
 });
@@ -67,7 +111,10 @@ const server = http.createServer(app);
 const io = new Server(server, {
   perMessageDeflate: false,
   cors: {
-    origin: (origin, callback) => callback(null, origin || '*'),
+    origin: (origin, callback) => {
+      if (isOriginAllowed(origin)) return callback(null, origin || true);
+      return callback(new Error('Socket origin not allowed by CORS'));
+    },
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Origin', 'X-Requested-With', 'Content-Type', 'Accept', 'Authorization'],
     credentials: true,
@@ -77,7 +124,107 @@ const io = new Server(server, {
 // Dedicated low-latency namespace so voice packets are never queued behind screen/video JPEG frames
 const voiceNs = io.of('/voice');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'rizeworld_ai_digital_marketing_secret_2026';
+// Validate JWT secret on startup (fail-fast in production)
+getJwtSecret();
+
+const loginRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 25,
+  message: 'Too many login attempts. Please wait 15 minutes and try again.',
+});
+const streamTokenRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 120,
+  message: 'Too many stream token requests. Please try again shortly.',
+});
+const uploadRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 60,
+  message: 'Too many upload requests. Please slow down.',
+});
+
+async function requireAuth(req, res, next) {
+  try {
+    if (!isMongoConnected || !isSecurityIndexesVerified() || !revocationSyncHealthy) {
+      return res.status(503).json({
+        success: false,
+        code: 'AUTH_VERIFICATION_UNAVAILABLE',
+        message: 'Authorization verification unavailable. Please try again shortly.',
+      });
+    }
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!token) {
+      return res.status(401).json({ success: false, code: 'AUTH_REQUIRED', message: 'Authorization token missing.' });
+    }
+    const decoded = verifyJwtStrict(token, 'access');
+    await assertNotRevoked(decoded, isMongoConnected);
+    req.user = {
+      id: String(decoded.id || decoded.sub || ''),
+      instituteId: normId(decoded.instituteId),
+      role: String(decoded.role || 'student').toLowerCase(),
+      name: String(decoded.name || ''),
+      jti: String(decoded.jti || ''),
+      exp: decoded.exp,
+    };
+    return next();
+  } catch (err) {
+    if (err && err.code === 'AUTH_VERIFICATION_UNAVAILABLE') {
+      return res.status(503).json({
+        success: false,
+        code: 'AUTH_VERIFICATION_UNAVAILABLE',
+        message: 'Authorization verification unavailable. Please try again shortly.',
+      });
+    }
+    return res.status(401).json({
+      success: false,
+      code: err?.code || 'INVALID_TOKEN',
+      message: 'Invalid, expired, or revoked session token.',
+    });
+  }
+}
+
+function requireRole(...roles) {
+  const allowed = roles.map((r) => String(r).toLowerCase());
+  return (req, res, next) => {
+    if (!req.user || !allowed.includes(String(req.user.role || '').toLowerCase())) {
+      return res.status(403).json({
+        success: false,
+        code: 'FORBIDDEN_ROLE',
+        message: 'You do not have permission to perform this action.',
+      });
+    }
+    return next();
+  };
+}
+
+async function assertStrictTrainerSessionOwner(sessionId, reqUser) {
+  if (!reqUser || String(reqUser.role || '').toLowerCase() !== 'trainer') {
+    return { ok: false, status: 403, code: 'FORBIDDEN_ROLE', message: 'Trainer role required.' };
+  }
+  if (!isMongoConnected || !isSecurityIndexesVerified() || !revocationSyncHealthy) {
+    return { ok: false, status: 503, code: 'AUTH_VERIFICATION_UNAVAILABLE', message: 'Session verification unavailable.' };
+  }
+  const cleanSessionId = String(sessionId || '').trim();
+  if (!cleanSessionId) {
+    return { ok: false, status: 400, code: 'SESSION_ID_REQUIRED', message: 'sessionId is required.' };
+  }
+  const sessionDoc = await Session.findOne({ sessionId: cleanSessionId }, { sessionId: 1, trainerId: 1 }).lean();
+  if (!sessionDoc) {
+    return { ok: false, status: 404, code: 'SESSION_NOT_FOUND', message: 'Class session not found.' };
+  }
+  const assignedTrainerId = normId(sessionDoc.trainerId);
+  const authTrainerId = normId(reqUser.instituteId);
+  if (!assignedTrainerId || !authTrainerId || assignedTrainerId !== authTrainerId) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'FORBIDDEN_SESSION_OWNER',
+      message: 'Strict ownership denied: you are not the assigned trainer for this session.',
+    };
+  }
+  return { ok: true, sessionDoc };
+}
 
 // Default seeded Institute accounts
 const DEFAULT_ACCOUNTS = [
@@ -196,15 +343,15 @@ function escapeRegex(value) {
   return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-async function verifyPasswordFlexible(rawPassword, storedHashOrPlain, optionalPlain) {
+async function verifyPasswordFlexible(rawPassword, storedHashOrPlain) {
   const pwd = String(rawPassword || '');
-  if (optionalPlain && pwd === String(optionalPlain)) return true;
-  if (!storedHashOrPlain) return false;
-  const candidate = String(storedHashOrPlain);
+  const candidate = String(storedHashOrPlain || '');
+  if (!pwd || !candidate) return false;
   if (/^\$2[aby]\$\d+\$/.test(candidate)) {
     return bcrypt.compare(pwd, candidate);
   }
-  return pwd === candidate;
+  // Reject non-bcrypt legacy plaintext passwords in production runtime
+  return false;
 }
 
 const INACTIVE_BATCH_STUDENT_STATUSES = new Set([
@@ -488,6 +635,13 @@ function normId(val) {
 // Helper to initialize a live room state in memory
 function getOrCreateLiveRoom(roomId) {
   if (!liveRooms[roomId]) {
+    const initialRemoved = {};
+    const revSet = authoritativeRevocations.get(normId(roomId));
+    if (revSet) {
+      for (const pId of revSet) {
+        initialRemoved[pId] = true;
+      }
+    }
     liveRooms[roomId] = {
       trainerSocketId: null,
       mode: 'video', // 'screen' | 'whiteboard' | 'video'
@@ -501,7 +655,7 @@ function getOrCreateLiveRoom(roomId) {
       approvedStudents: {},
       rejectedStudents: {},
       mutedStudents: {},
-      removedStudents: {},
+      removedStudents: initialRemoved,
       raisedHands: {},
       liveStudentCount: 0,
       messagesByStudent: {},
@@ -776,7 +930,7 @@ async function initStore() {
     });
   }
 
-  const mongoUri = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/rizeworld_institute';
+  const mongoUri = process.env.MONGO_URI_OVERRIDE || process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/rizeworld_institute';
   const safeUri = mongoUri.replace(/:([^:@]+)@/, ':****@');
   try {
     await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 10000 });
@@ -810,13 +964,15 @@ async function initStore() {
 
     await Session.deleteMany({ sessionId: { $in: DUMMY_SESSION_IDS } });
     await Note.deleteMany({ noteId: { $in: ['NOTE-101', 'NOTE-102', 'NOTE-103'] } });
+    await ensureSecurityIndexes(isMongoConnected);
+    startRoomRevocationSync();
     console.log('✅ Connected Accounts, Class Sessions & Clean Notes in MongoDB');
   } catch (err) {
     isMongoConnected = false;
     console.log('ℹ️ MongoDB connection failed (' + err.message + '); running with seeded in-memory MongoDB model store.');
   }
 
-  const authMongoUri = process.env.AUTH_MONGO_URI;
+  const authMongoUri = process.env.AUTH_MONGO_URI_OVERRIDE || process.env.AUTH_MONGO_URI;
   if (authMongoUri) {
     const safeAuthUri = authMongoUri.replace(/:([^:@]+)@/, ':****@');
     try {
@@ -841,8 +997,35 @@ app.get('/api/health', (req, res) => {
     institute: 'RizeWorld Institute of AI & Digital Marketing',
     dbMode: isMongoConnected ? 'mongodb' : 'in-memory-fallback',
     authDbMode: isAuthMongoConnected ? 'mongodb' : 'disconnected',
+    securityIndexesVerified: isSecurityIndexesVerified(),
   });
 });
+
+// Client minimum version check for legacy APK update-required workflow
+app.get('/api/app/version', (req, res) => {
+  res.json({
+    success: true,
+    minAndroidVersionCode: 7,
+    latestVersionCode: 7,
+    latestVersionName: '1.6',
+    downloadUrl: '/download',
+  });
+});
+
+if (process.env.NODE_ENV === 'test' && process.env.ENABLE_GROUPA_FAULT_HOOK === '1') {
+  app.post('/api/__test/sync-fault', async (req, res) => {
+    const action = String(req.body?.action || '');
+    if (action === 'break_sync') {
+      revocationSyncHealthy = false;
+      return res.json({ success: true, revocationSyncHealthy });
+    }
+    if (action === 'recover_sync') {
+      const ok = await reconcileRoomRevocationsFromDb();
+      return res.json({ success: ok, revocationSyncHealthy });
+    }
+    return res.status(400).json({ success: false });
+  });
+}
 
 // Direct Android APK File Download for Physical Phone Testing (No-Cache so updated build always downloads)
 const serveApkFile = (req, res) => {
@@ -1035,7 +1218,7 @@ if (fs.existsSync(distDir)) {
 }
 
 // POST /api/auth/login
-app.post('/api/auth/login', async (req, res) => {
+app.post('/api/auth/login', loginRateLimiter, async (req, res) => {
   try {
     const { instituteId, password, role } = req.body;
 
@@ -1056,11 +1239,7 @@ app.post('/api/auth/login', async (req, res) => {
       if (!role || role === 'student') {
         const studentDoc = await findExternalStudentDoc(rawId);
         if (studentDoc) {
-          const isMatch = await verifyPasswordFlexible(
-            password,
-            studentDoc.student_password,
-            studentDoc.plain_password
-          );
+          const isMatch = await verifyPasswordFlexible(password, studentDoc.student_password);
           if (!isMatch) {
             return res.status(401).json({
               success: false,
@@ -1076,16 +1255,12 @@ app.post('/api/auth/login', async (req, res) => {
               message: getStudentOnlineRestrictionMessage(studentDoc, batches),
             });
           }
-          const token = jwt.sign(
-            {
-              id: formattedUser.id,
-              instituteId: formattedUser.instituteId,
-              role: 'student',
-              name: formattedUser.name,
-            },
-            JWT_SECRET,
-            { expiresIn: '24h' }
-          );
+          const { token } = signAccessToken({
+            id: formattedUser.id,
+            instituteId: formattedUser.instituteId,
+            role: 'student',
+            name: formattedUser.name,
+          });
 
           return res.json({
             success: true,
@@ -1096,7 +1271,6 @@ app.post('/api/auth/login', async (req, res) => {
         }
 
         if (role === 'student') {
-          // Check if ID actually belongs to a trainer in second DB so we show a helpful role message
           const maybeTrainer = await findExternalTecherDoc(rawId);
           if (maybeTrainer) {
             return res.status(403).json({
@@ -1122,21 +1296,8 @@ app.post('/api/auth/login', async (req, res) => {
           }
 
           const storedPassword =
-            techerDoc.password || techerDoc.techer_password || techerDoc.passwordHash || null;
-          let isMatch = false;
-          if (storedPassword || techerDoc.plain_password) {
-            isMatch = await verifyPasswordFlexible(
-              password,
-              storedPassword,
-              techerDoc.plain_password
-            );
-          } else {
-            // Fallback only if both password and plain_password are empty on a legacy record
-            const pwd = String(password).trim();
-            isMatch =
-              (techerDoc.phone && pwd === String(techerDoc.phone).trim()) ||
-              pwd.toUpperCase() === String(techerDoc.techer_ID || '').trim().toUpperCase();
-          }
+            techerDoc.password || techerDoc.techer_password || techerDoc.passwordHash || '';
+          const isMatch = await verifyPasswordFlexible(password, storedPassword);
 
           if (!isMatch) {
             return res.status(401).json({
@@ -1146,16 +1307,12 @@ app.post('/api/auth/login', async (req, res) => {
           }
 
           const formattedUser = formatExternalTecherUser(techerDoc, batches);
-          const token = jwt.sign(
-            {
-              id: formattedUser.id,
-              instituteId: formattedUser.instituteId,
-              role: 'trainer',
-              name: formattedUser.name,
-            },
-            JWT_SECRET,
-            { expiresIn: '24h' }
-          );
+          const { token } = signAccessToken({
+            id: formattedUser.id,
+            instituteId: formattedUser.instituteId,
+            role: 'trainer',
+            name: formattedUser.name,
+          });
 
           return res.json({
             success: true,
@@ -1165,7 +1322,6 @@ app.post('/api/auth/login', async (req, res) => {
           });
         }
 
-        // If external Techer collection has trainers populated, enforce it strictly
         const externalTecherCount = await countExternalTechers();
         if (externalTecherCount > 0 && role === 'trainer') {
           return res.status(401).json({
@@ -1182,27 +1338,16 @@ app.post('/api/auth/login', async (req, res) => {
       });
     }
 
-    // 2. Classroom User / fallback lookup (only reached if Auth DB is offline or Techer collection has 0 trainers yet)
-    let user = null;
-    if (isMongoConnected) {
-      user = await User.findOne({ instituteId: normalizedId });
-    } else {
-      user = memoryUsers.find((u) => u.instituteId.toUpperCase() === normalizedId);
+    // 2. Classroom User fallback lookup (strictly bcrypt-verified in MongoDB; no hardcoded password bypasses)
+    if (!isMongoConnected) {
+      return res.status(503).json({
+        success: false,
+        code: 'AUTH_VERIFICATION_UNAVAILABLE',
+        message: 'Authentication database unavailable. Please try again in a moment.',
+      });
     }
 
-    if (!user) {
-      const defaultAcc = DEFAULT_ACCOUNTS.find((a) => a.instituteId.toUpperCase() === normalizedId);
-      if (defaultAcc) {
-        const passwordHash = await bcrypt.hash(defaultAcc.plainPassword, 10);
-        user = {
-          _id: defaultAcc.instituteId,
-          ...defaultAcc,
-          passwordHash,
-        };
-        memoryUsers.push(user);
-      }
-    }
-
+    const user = await User.findOne({ instituteId: normalizedId });
     if (!user) {
       return res.status(401).json({
         success: false,
@@ -1225,30 +1370,20 @@ app.post('/api/auth/login', async (req, res) => {
       });
     }
 
-    const isBcryptMatch = await bcrypt.compare(String(password), user.passwordHash);
-    const isFallbackMatch =
-      password === 'trainer123' ||
-      password === 'trainer123g' ||
-      password === 'rize12345' ||
-      password === user.plainPassword;
-
-    if (!isBcryptMatch && !isFallbackMatch) {
+    const isBcryptMatch = await bcrypt.compare(String(password), String(user.passwordHash || ''));
+    if (!isBcryptMatch) {
       return res.status(401).json({
         success: false,
         message: 'Incorrect password. Please try again.',
       });
     }
 
-    const token = jwt.sign(
-      {
-        id: user._id,
-        instituteId: user.instituteId,
-        role: user.role,
-        name: user.name,
-      },
-      JWT_SECRET,
-      { expiresIn: '24h' }
-    );
+    const { token } = signAccessToken({
+      id: user._id,
+      instituteId: user.instituteId,
+      role: user.role,
+      name: user.name,
+    });
 
     return res.json({
       success: true,
@@ -1273,18 +1408,97 @@ app.post('/api/auth/login', async (req, res) => {
   }
 });
 
-// GET /api/auth/me - Fetch fresh Student or Trainer profile from second Auth MongoDB
-app.get('/api/auth/me', async (req, res) => {
+// POST /api/auth/logout - Persistent JWT revocation in MongoDB
+app.post('/api/auth/logout', requireAuth, async (req, res) => {
   try {
-    const authHeader = req.headers.authorization || '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    if (!token) {
-      return res.status(401).json({ success: false, message: 'Authorization token missing.' });
+    if (!isMongoConnected) {
+      return res.status(503).json({ success: false, code: 'AUTH_VERIFICATION_UNAVAILABLE', message: 'Cannot persist logout right now.' });
+    }
+    const expMs = req.user.exp ? req.user.exp * 1000 : Date.now() + 4 * 60 * 60 * 1000;
+    await RevokedToken.updateOne(
+      { jti: req.user.jti },
+      {
+        $setOnInsert: {
+          jti: req.user.jti,
+          instituteId: req.user.instituteId,
+          reason: 'logout',
+          expiresAt: new Date(expMs),
+        },
+      },
+      { upsert: true }
+    );
+    await disconnectParticipantEverywhere(null, req.user.instituteId, 'Your session was logged out.');
+    return res.json({ success: true });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: 'Failed to revoke session.' });
+  }
+});
+
+// POST /api/auth/stream-token - Short-lived (5m) scoped token for Socket.IO or /native-stream
+app.post('/api/auth/stream-token', requireAuth, streamTokenRateLimiter, async (req, res) => {
+  try {
+    if (!isMongoConnected || !isSecurityIndexesVerified() || !revocationSyncHealthy) {
+      return res.status(503).json({
+        success: false,
+        code: 'AUTH_VERIFICATION_UNAVAILABLE',
+        message: 'Stream authorization unavailable. Please try again.',
+      });
+    }
+    const sessionId = String(req.body?.sessionId || '').trim();
+    const purpose = String(req.body?.purpose || 'socket_stream').trim();
+    if (!sessionId) {
+      return res.status(400).json({ success: false, code: 'SESSION_ID_REQUIRED', message: 'sessionId is required.' });
+    }
+    if (!['socket_stream', 'native_stream'].includes(purpose)) {
+      return res.status(400).json({ success: false, code: 'INVALID_PURPOSE', message: 'Invalid stream token purpose.' });
+    }
+    if (purpose === 'native_stream' && req.user.role !== 'trainer') {
+      return res.status(403).json({ success: false, code: 'FORBIDDEN_ROLE', message: 'Only trainers can open native stream channels.' });
     }
 
-    const decoded = jwt.verify(token, JWT_SECRET);
-    const id = decoded.instituteId;
-    const role = decoded.role;
+    if (sessionId !== 'DASHBOARD') {
+      if (req.user.role === 'trainer') {
+        const ownerCheck = await assertStrictTrainerSessionOwner(sessionId, req.user);
+        if (!ownerCheck.ok) {
+          return res.status(ownerCheck.status).json({ success: false, code: ownerCheck.code, message: ownerCheck.message });
+        }
+      } else {
+        const access = await verifyStudentOnlineAccess(req.user.instituteId);
+        if (!access.allowed) {
+          return res.status(403).json({ success: false, code: 'ONLINE_BATCH_REQUIRED', message: access.reason });
+        }
+        const removed = await isParticipantRemovedPersistent(sessionId, req.user.instituteId, isMongoConnected);
+        if (removed) {
+          return res.status(403).json({
+            success: false,
+            code: 'REMOVED_FROM_CLASS',
+            message: 'You were removed from this class by the trainer. Request join approval to re-enter.',
+          });
+        }
+      }
+    } else if (purpose !== 'socket_stream') {
+      return res.status(400).json({ success: false, code: 'SESSION_ID_REQUIRED', message: 'Valid sessionId required for native stream.' });
+    }
+
+    const { token: streamToken } = signStreamToken({
+      user: req.user,
+      sessionId,
+      purpose,
+    });
+    return res.json({ success: true, streamToken, expiresInSeconds: 300 });
+  } catch (err) {
+    if (err && err.code === 'AUTH_VERIFICATION_UNAVAILABLE') {
+      return res.status(503).json({ success: false, code: 'AUTH_VERIFICATION_UNAVAILABLE', message: 'Authorization unavailable.' });
+    }
+    return res.status(500).json({ success: false, message: 'Could not issue stream token.' });
+  }
+});
+
+// GET /api/auth/me - Fetch fresh Student or Trainer profile from second Auth MongoDB
+app.get('/api/auth/me', requireAuth, async (req, res) => {
+  try {
+    const id = req.user.instituteId;
+    const role = req.user.role;
 
     if (isAuthMongoConnected && authModels) {
       const batches = await authModels.ExternalBatch.find().lean().catch(() => []);
@@ -1345,17 +1559,10 @@ app.get('/api/auth/me', async (req, res) => {
 });
 
 // PUT /api/auth/avatar - Persist student or trainer profile photo in MongoDB
-app.put('/api/auth/avatar', async (req, res) => {
+app.put('/api/auth/avatar', requireAuth, async (req, res) => {
   try {
-    const authHeader = req.headers.authorization || '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    if (!token) {
-      return res.status(401).json({ success: false, message: 'Authorization token missing.' });
-    }
-
-    const decoded = jwt.verify(token, JWT_SECRET);
-    const id = String(decoded.instituteId || '').trim();
-    const role = decoded.role;
+    const id = req.user.instituteId;
+    const role = req.user.role;
     const rawAvatar = typeof req.body?.avatarUrl === 'string' ? req.body.avatarUrl.trim() : '';
     const cleanAvatar = rawAvatar && !/avatar_boy\.png$/i.test(rawAvatar) ? rawAvatar : '';
 
@@ -1453,8 +1660,8 @@ app.put('/api/auth/avatar', async (req, res) => {
   }
 });
 
-// GET /api/students - Non-secret active student roster from second Auth MongoDB
-app.get('/api/students', async (req, res) => {
+// GET /api/students - Non-secret active student roster from second Auth MongoDB (Trainer-only)
+app.get('/api/students', requireAuth, requireRole('trainer'), async (req, res) => {
   try {
     if (!isAuthMongoConnected || !authModels) {
       return res.json({ success: true, students: [] });
@@ -1465,7 +1672,20 @@ app.get('/api/students', async (req, res) => {
     ]);
     return res.json({
       success: true,
-      students: docs.map((d) => formatExternalStudentUser(d, batches)),
+      students: docs.map((d) => {
+        const u = formatExternalStudentUser(d, batches);
+        return {
+          id: u.id,
+          instituteId: u.instituteId,
+          name: u.name,
+          role: u.role,
+          batch: u.batch,
+          batchId: u.batchId,
+          isOnlineStudent: u.isOnlineStudent,
+          attendanceRate: u.attendanceRate,
+          avatarUrl: u.avatarUrl,
+        };
+      }),
     });
   } catch (err) {
     console.error('Fetch students error:', err);
@@ -1473,8 +1693,8 @@ app.get('/api/students', async (req, res) => {
   }
 });
 
-// GET /api/trainers - Active faculty roster from second Auth MongoDB ("Techer " / "techers"), with User fallback when empty
-app.get('/api/trainers', async (req, res) => {
+// GET /api/trainers - Active faculty roster (Trainer-only)
+app.get('/api/trainers', requireAuth, requireRole('trainer'), async (req, res) => {
   try {
     if (isAuthMongoConnected && authModels) {
       const [docs1, docs2, batches] = await Promise.all([
@@ -1513,8 +1733,8 @@ app.get('/api/trainers', async (req, res) => {
   }
 });
 
-// GET /api/batches - Active institute batches & modules from Auth MongoDB (Online batches prioritized)
-app.get('/api/batches', async (req, res) => {
+// GET /api/batches - Active institute batches & modules (Trainer-only)
+app.get('/api/batches', requireAuth, requireRole('trainer'), async (req, res) => {
   try {
     if (!isAuthMongoConnected || !authModels) {
       return res.json({ success: true, batches: [] });
@@ -1555,10 +1775,14 @@ app.get('/api/batches', async (req, res) => {
   }
 });
 
-// GET /api/sessions - Get current running live session and active recurring upcoming sessions (optionally filtered by studentId)
-app.get('/api/sessions', async (req, res) => {
+// GET /api/sessions - Get current running live session and active recurring upcoming sessions (Authenticated)
+app.get('/api/sessions', requireAuth, async (req, res) => {
   try {
-    const cleanStudentId = String(req.query?.studentId || '').trim();
+    // Students are always scoped to their own verified instituteId
+    const cleanStudentId =
+      req.user.role === 'student'
+        ? req.user.instituteId
+        : String(req.query?.studentId || '').trim();
     if (cleanStudentId) {
       if (!isAuthMongoConnected || !authModels) {
         return res.json({
@@ -1611,10 +1835,14 @@ app.get('/api/sessions', async (req, res) => {
   }
 });
 
-// PUT /api/sessions/:sessionId/reschedule
-app.put('/api/sessions/:sessionId/reschedule', async (req, res) => {
+// PUT /api/sessions/:sessionId/reschedule (Strict Trainer Owner)
+app.put('/api/sessions/:sessionId/reschedule', requireAuth, requireRole('trainer'), async (req, res) => {
   try {
     const { sessionId } = req.params;
+    const ownerCheck = await assertStrictTrainerSessionOwner(sessionId, req.user);
+    if (!ownerCheck.ok) {
+      return res.status(ownerCheck.status).json({ success: false, code: ownerCheck.code, message: ownerCheck.message });
+    }
     const {
       title,
       trainerId,
@@ -1772,12 +2000,14 @@ function resetLiveRoomOnEnd(sessionId) {
   });
 }
 
-// POST /api/sessions/:sessionId/toggle-live
-// Persistent schedule behavior: stopping broadcast returns scheduled classes to 'upcoming'
-// so trainers can enter & exit unlimited times and recurring daily schedules never vanish!
-app.post('/api/sessions/:sessionId/toggle-live', async (req, res) => {
+// POST /api/sessions/:sessionId/toggle-live (Strict Trainer Owner)
+app.post('/api/sessions/:sessionId/toggle-live', requireAuth, requireRole('trainer'), async (req, res) => {
   try {
     const { sessionId } = req.params;
+    const ownerCheck = await assertStrictTrainerSessionOwner(sessionId, req.user);
+    if (!ownerCheck.ok) {
+      return res.status(ownerCheck.status).json({ success: false, code: ownerCheck.code, message: ownerCheck.message });
+    }
     const {
       startLive,
       title,
@@ -1894,14 +2124,12 @@ app.post('/api/sessions/:sessionId/toggle-live', async (req, res) => {
   }
 });
 
-// POST /api/sessions/create - Supports 1-day or multi-day daily recurring schedules
-app.post('/api/sessions/create', async (req, res) => {
+// POST /api/sessions/create - Supports 1-day or multi-day daily recurring schedules (Trainer-only; server forces trainerId)
+app.post('/api/sessions/create', requireAuth, requireRole('trainer'), async (req, res) => {
   try {
     const {
       sessionId,
       title,
-      trainerId,
-      trainerName,
       trainerAvatar,
       batchId,
       batch,
@@ -1932,8 +2160,8 @@ app.post('/api/sessions/create', async (req, res) => {
     const newSession = {
       sessionId: sessionId || `SES-SCH-${Date.now()}`,
       title: title || 'Live Institute Class',
-      trainerId: trainerId || 'TR-101',
-      trainerName: trainerName || 'Faculty Mentor',
+      trainerId: normId(req.user.instituteId),
+      trainerName: req.user.name || 'Faculty Mentor',
       trainerAvatar: trainerAvatar || '/assets/trainer_avatar.jpg',
       batchId: batchId || '',
       batch: batch || domain || 'Online Live Batch',
@@ -1985,10 +2213,14 @@ app.post('/api/sessions/create', async (req, res) => {
   }
 });
 
-// DELETE /api/sessions/:sessionId
-app.delete('/api/sessions/:sessionId', async (req, res) => {
+// DELETE /api/sessions/:sessionId (Strict Trainer Owner)
+app.delete('/api/sessions/:sessionId', requireAuth, requireRole('trainer'), async (req, res) => {
   try {
     const { sessionId } = req.params;
+    const ownerCheck = await assertStrictTrainerSessionOwner(sessionId, req.user);
+    if (!ownerCheck.ok) {
+      return res.status(ownerCheck.status).json({ success: false, code: ownerCheck.code, message: ownerCheck.message });
+    }
     if (isMongoConnected) {
       await Session.deleteOne({ sessionId });
     } else {
@@ -2008,9 +2240,13 @@ app.delete('/api/sessions/:sessionId', async (req, res) => {
   }
 });
 
-// POST /api/sessions/:sessionId/mode - Guaranteed HTTP mode switch (video | whiteboard | screen)
-app.post('/api/sessions/:sessionId/mode', (req, res) => {
+// POST /api/sessions/:sessionId/mode - Guaranteed HTTP mode switch (Strict Trainer Owner)
+app.post('/api/sessions/:sessionId/mode', requireAuth, requireRole('trainer'), async (req, res) => {
   const { sessionId } = req.params;
+  const ownerCheck = await assertStrictTrainerSessionOwner(sessionId, req.user);
+  if (!ownerCheck.ok) {
+    return res.status(ownerCheck.status).json({ success: false, code: ownerCheck.code, message: ownerCheck.message });
+  }
   const { mode } = req.body || {};
   if (!mode) return res.status(400).json({ success: false, message: 'Mode is required' });
   const room = getOrCreateLiveRoom(sessionId);
@@ -2043,9 +2279,204 @@ function findActiveScreenRoom(sessionId) {
   return direct;
 }
 
-// GET /api/sessions/:sessionId/live-state - Real-time sync poll fallback for camera, mode, screen & whiteboard
-app.get('/api/sessions/:sessionId/live-state', (req, res) => {
+const activeNativeStreams = new Map(); // connectionId -> { socket, userId, participantId, sessionId, channel, connectedAt }
+const authoritativeRevocations = new Map(); // normId(sessionId) -> Set<normId(participantId)>
+let revocationSyncHealthy = false;
+let roomRevocationChangeStream = null;
+let roomRevocationResumeToken = null;
+let revocationSyncQueue = Promise.resolve();
+
+function enqueueRevocationSync(taskFn) {
+  revocationSyncQueue = revocationSyncQueue
+    .then(() => taskFn())
+    .catch((err) => {
+      revocationSyncHealthy = false;
+      console.error('❌ Serialized revocation sync error:', err?.message || err);
+      return false;
+    });
+  return revocationSyncQueue;
+}
+
+async function applyAuthoritativeRevocationSnapshot() {
+  if (!isMongoConnected) {
+    revocationSyncHealthy = false;
+    return false;
+  }
+  try {
+    const docs = await RoomRevocation.find({}).lean();
+    const nextBySession = new Map();
+    for (const doc of docs) {
+      const sKey = normId(doc.sessionId);
+      const pKey = normId(doc.participantId);
+      if (!sKey || !pKey) continue;
+      if (!nextBySession.has(sKey)) nextBySession.set(sKey, new Set());
+      nextBySession.get(sKey).add(pKey);
+    }
+
+    authoritativeRevocations.clear();
+    for (const [sKey, set] of nextBySession.entries()) {
+      authoritativeRevocations.set(sKey, set);
+    }
+
+    for (const rId of Object.keys(liveRooms)) {
+      const room = liveRooms[rId];
+      if (!room) continue;
+      const activeSet = nextBySession.get(normId(rId)) || new Set();
+      if (!room.removedStudents) room.removedStudents = {};
+
+      // Clear re-approved students whose RoomRevocation record was deleted on another worker
+      for (const existingPid of Object.keys(room.removedStudents)) {
+        if (!activeSet.has(normId(existingPid))) {
+          delete room.removedStudents[existingPid];
+        }
+      }
+
+      // Enforce active revocations
+      for (const pKey of activeSet) {
+        room.removedStudents[pKey] = true;
+        delete room.approvedStudents[pKey];
+        await disconnectParticipantEverywhere(rId, pKey, 'You have been removed from the live class by the trainer.');
+      }
+    }
+
+    revocationSyncHealthy = true;
+    return true;
+  } catch (err) {
+    revocationSyncHealthy = false;
+    console.error('❌ RoomRevocation reconciliation error:', err.message);
+    return false;
+  }
+}
+
+function reconcileRoomRevocationsFromDb() {
+  return enqueueRevocationSync(() => applyAuthoritativeRevocationSnapshot());
+}
+
+function startRoomRevocationSync() {
+  reconcileRoomRevocationsFromDb();
+  const watchStream = () => {
+    if (!isMongoConnected) return;
+    try {
+      const opts = roomRevocationResumeToken ? { resumeAfter: roomRevocationResumeToken } : {};
+      roomRevocationChangeStream = RoomRevocation.watch([], opts);
+      roomRevocationChangeStream.on('change', (change) => {
+        if (change && change._id) roomRevocationResumeToken = change._id;
+        enqueueRevocationSync(async () => {
+          if (change.operationType === 'delete' || change.operationType === 'invalidate') {
+            if (change.operationType === 'invalidate') {
+              revocationSyncHealthy = false;
+              roomRevocationResumeToken = null;
+            }
+            return applyAuthoritativeRevocationSnapshot();
+          }
+          if (change.operationType === 'insert' || change.operationType === 'replace' || change.operationType === 'update') {
+            const doc = change.fullDocument;
+            if (doc?.sessionId && doc?.participantId) {
+              const sKey = normId(doc.sessionId);
+              const pKey = normId(doc.participantId);
+              if (!authoritativeRevocations.has(sKey)) authoritativeRevocations.set(sKey, new Set());
+              authoritativeRevocations.get(sKey).add(pKey);
+              const room = getOrCreateLiveRoom(doc.sessionId);
+              if (!room.removedStudents) room.removedStudents = {};
+              room.removedStudents[pKey] = true;
+              delete room.approvedStudents[pKey];
+              await disconnectParticipantEverywhere(
+                doc.sessionId,
+                pKey,
+                'You have been removed from the live class by the trainer.'
+              );
+            }
+          }
+          return true;
+        });
+      });
+      roomRevocationChangeStream.on('error', async () => {
+        revocationSyncHealthy = false;
+        roomRevocationResumeToken = null;
+        try { await roomRevocationChangeStream.close(); } catch (_) {}
+        await reconcileRoomRevocationsFromDb();
+        setTimeout(watchStream, 5000);
+      });
+    } catch (_) {
+      // Standalone MongoDB without replica set: rely on serialized 5s heartbeat reconciliation
+    }
+  };
+  watchStream();
+  setInterval(() => {
+    if (isMongoConnected) reconcileRoomRevocationsFromDb();
+  }, 5000);
+}
+
+async function disconnectParticipantEverywhere(sessionId, participantId, message) {
+  const pKey = normId(participantId);
+  const sKey = sessionId ? normId(sessionId) : null;
+  if (!pKey) return;
+
+  for (const [connId, entry] of activeNativeStreams.entries()) {
+    if (entry.participantId === pKey && (!sKey || normId(entry.sessionId) === sKey)) {
+      activeNativeStreams.delete(connId);
+      try { entry.socket.destroy(); } catch (_) {}
+      await releaseStreamSlot({
+        participantId: entry.participantId,
+        sessionId: entry.sessionId,
+        channel: entry.channel,
+        connectionId: connId,
+        isMongoConnected,
+      });
+    }
+  }
+
+  for (const [, sock] of io.sockets.sockets.entries()) {
+    const uKey = normId(sock.data?.user?.instituteId || sock.user?.instituteId);
+    const sockRoom = normId(sock.roomId || sock.data?.streamSessionId);
+    if (uKey === pKey && (!sKey || sockRoom === sKey)) {
+      try {
+        sock.emit('removed_from_class', { roomId: sessionId || sock.roomId, studentId: pKey, message });
+      } catch (_) {}
+      try { sock.disconnect(true); } catch (_) {}
+    }
+  }
+
+  for (const [, vSock] of voiceNs.sockets.entries()) {
+    const uKey = normId(vSock.data?.user?.instituteId || vSock.instituteId);
+    const sockRoom = normId(vSock.roomId || vSock.data?.streamSessionId);
+    if (uKey === pKey && (!sKey || sockRoom === sKey)) {
+      try { vSock.disconnect(true); } catch (_) {}
+    }
+  }
+}
+
+async function assertSessionReadAccess(sessionId, reqUser) {
+  if (!isMongoConnected || !isSecurityIndexesVerified() || !revocationSyncHealthy) {
+    return { ok: false, status: 503, code: 'AUTH_VERIFICATION_UNAVAILABLE', message: 'Authorization unavailable.' };
+  }
+  const cleanId = String(sessionId || '').trim();
+  if (!cleanId) {
+    return { ok: false, status: 400, code: 'SESSION_ID_REQUIRED', message: 'sessionId is required.' };
+  }
+  if (reqUser.role === 'trainer') {
+    return assertStrictTrainerSessionOwner(cleanId, reqUser);
+  }
+  const removed = await isParticipantRemovedPersistent(cleanId, reqUser.instituteId, isMongoConnected);
+  if (removed) {
+    return { ok: false, status: 403, code: 'REMOVED_FROM_CLASS', message: 'You were removed from this class.' };
+  }
+  const room = liveRooms[cleanId];
+  const sKey = normId(reqUser.instituteId);
+  const approved = Boolean(room && (room.approvedStudents?.[sKey] || room.approvedStudents?.[reqUser.instituteId]));
+  if (!approved) {
+    return { ok: false, status: 403, code: 'APPROVAL_REQUIRED', message: 'Trainer approval required to access this class.' };
+  }
+  return { ok: true };
+}
+
+// GET /api/sessions/:sessionId/live-state - Real-time sync poll fallback (Authenticated & Room-Scoped)
+app.get('/api/sessions/:sessionId/live-state', requireAuth, async (req, res) => {
   const { sessionId } = req.params;
+  const accessCheck = await assertSessionReadAccess(sessionId, req.user);
+  if (!accessCheck.ok) {
+    return res.status(accessCheck.status).json({ success: false, code: accessCheck.code, message: accessCheck.message });
+  }
   const room = getOrCreateLiveRoom(sessionId);
   const screenRoom = findActiveScreenRoom(sessionId);
   const latestDataUrl = getLatestScreenFrameDataUrl(screenRoom);
@@ -2071,9 +2502,13 @@ app.get('/api/sessions/:sessionId/live-state', (req, res) => {
   });
 });
 
-// GET /api/sessions/:sessionId/whiteboard - Full whiteboard actions & slide state
-app.get('/api/sessions/:sessionId/whiteboard', (req, res) => {
+// GET /api/sessions/:sessionId/whiteboard - Full whiteboard actions & slide state (Authenticated & Room-Scoped)
+app.get('/api/sessions/:sessionId/whiteboard', requireAuth, async (req, res) => {
   const { sessionId } = req.params;
+  const accessCheck = await assertSessionReadAccess(sessionId, req.user);
+  if (!accessCheck.ok) {
+    return res.status(accessCheck.status).json({ success: false, code: accessCheck.code, message: accessCheck.message });
+  }
   const room = getOrCreateLiveRoom(sessionId);
   return res.json({
     success: true,
@@ -2083,11 +2518,15 @@ app.get('/api/sessions/:sessionId/whiteboard', (req, res) => {
   });
 });
 
-// POST /api/sessions/:sessionId/join - Student requests to join a running live class
-app.post('/api/sessions/:sessionId/join', async (req, res) => {
+// POST /api/sessions/:sessionId/join - Student requests to join a running live class (Authenticated)
+app.post('/api/sessions/:sessionId/join', requireAuth, async (req, res) => {
   try {
     const { sessionId } = req.params;
-    const { student } = req.body || {};
+    const student = {
+      instituteId: req.user.instituteId,
+      name: req.user.name,
+      batch: req.body?.student?.batch || 'AI & Digital Marketing',
+    };
     let target = null;
 
     if (isMongoConnected) {
@@ -2140,9 +2579,16 @@ app.post('/api/sessions/:sessionId/join', async (req, res) => {
   }
 });
 
-// GET /api/sessions/:sessionId/join-status/:studentId - Poll fallback for student join approval
-app.get('/api/sessions/:sessionId/join-status/:studentId', (req, res) => {
+// GET /api/sessions/:sessionId/join-status/:studentId - Poll fallback for student join approval (Authenticated)
+app.get('/api/sessions/:sessionId/join-status/:studentId', requireAuth, async (req, res) => {
   const { sessionId, studentId } = req.params;
+  if (req.user.role === 'student' && normId(studentId) !== req.user.instituteId) {
+    return res.status(403).json({ success: false, code: 'FORBIDDEN', message: 'Cannot query another student join status.' });
+  }
+  const removed = await isParticipantRemovedPersistent(sessionId, studentId, isMongoConnected).catch(() => true);
+  if (removed) {
+    return res.json({ success: true, status: 'rejected', removed: true });
+  }
   const room = liveRooms[sessionId];
   if (!room) {
     return res.json({ success: true, status: 'pending' });
@@ -2156,10 +2602,16 @@ app.get('/api/sessions/:sessionId/join-status/:studentId', (req, res) => {
   return res.json({ success: true, status: 'pending' });
 });
 
-// GET /api/sessions/:sessionId/request-status?studentId=RW-STU-2026 - Additional Poll Endpoint for StudentDashboard
-app.get('/api/sessions/:sessionId/request-status', (req, res) => {
+// GET /api/sessions/:sessionId/request-status - Additional Poll Endpoint (Authenticated)
+app.get('/api/sessions/:sessionId/request-status', requireAuth, async (req, res) => {
   const { sessionId } = req.params;
-  const studentId = req.query.studentId || req.query.id;
+  const studentId = req.user.role === 'student' ? req.user.instituteId : (req.query.studentId || req.query.id);
+  const removed = studentId
+    ? await isParticipantRemovedPersistent(sessionId, studentId, isMongoConnected).catch(() => true)
+    : false;
+  if (removed) {
+    return res.json({ success: true, status: 'rejected', removed: true });
+  }
   const room = liveRooms[sessionId] || liveRooms['SES-LIVE-101'];
   if (!room) {
     return res.json({ success: true, status: 'pending' });
@@ -2203,13 +2655,13 @@ function broadcastPendingRequests(sessionId) {
   io.to('all_trainers').emit('join_requests_updated', allList);
 }
 
-// POST /api/sessions/:sessionId/request-join - HTTP REST Fallback for Join Request
-app.post('/api/sessions/:sessionId/request-join', async (req, res) => {
+// POST /api/sessions/:sessionId/request-join - HTTP REST Fallback for Join Request (Authenticated)
+app.post('/api/sessions/:sessionId/request-join', requireAuth, async (req, res) => {
   try {
     const { sessionId } = req.params;
-    const student = req.body.student || req.body;
-    const studentId = student.studentId || student.instituteId || student.id;
-    const studentName = student.studentName || student.name || 'Student';
+    const student = req.body.student || req.body || {};
+    const studentId = req.user.instituteId;
+    const studentName = req.user.name || 'Student';
     const batch = student.batch || 'AI & Digital Marketing';
 
     if (!studentId) {
@@ -2253,27 +2705,39 @@ app.post('/api/sessions/:sessionId/request-join', async (req, res) => {
   }
 });
 
-// GET /api/sessions/:sessionId/join-requests - Fetch all pending join requests
-app.get('/api/sessions/:sessionId/join-requests', (req, res) => {
+// GET /api/sessions/:sessionId/join-requests - Fetch all pending join requests (Strict Trainer Owner)
+app.get('/api/sessions/:sessionId/join-requests', requireAuth, requireRole('trainer'), async (req, res) => {
   const { sessionId } = req.params;
+  const ownerCheck = await assertStrictTrainerSessionOwner(sessionId, req.user);
+  if (!ownerCheck.ok) {
+    return res.status(ownerCheck.status).json({ success: false, code: ownerCheck.code, message: ownerCheck.message });
+  }
   return res.json({
     success: true,
     pendingRequests: getPendingRequestsForSession(sessionId),
   });
 });
 
-function processJoinDecision(sessionId, studentId, approved) {
+async function processJoinDecision(sessionId, studentId, approved) {
   const room = getOrCreateLiveRoom(sessionId);
-  room.pendingRequests = (room.pendingRequests || []).filter((r) => r.instituteId !== studentId);
+  const sKey = normId(studentId);
+  room.pendingRequests = (room.pendingRequests || []).filter((r) => normId(r.instituteId) !== sKey);
 
   if (approved) {
     room.approvedStudents[studentId] = true;
+    room.approvedStudents[sKey] = true;
     delete room.rejectedStudents[studentId];
-    if (room.removedStudents) delete room.removedStudents[normId(studentId)];
-    if (room.mutedStudents) delete room.mutedStudents[normId(studentId)];
+    delete room.rejectedStudents[sKey];
+    if (room.removedStudents) delete room.removedStudents[sKey];
+    if (room.mutedStudents) delete room.mutedStudents[sKey];
+    if (isMongoConnected && sessionId && sKey) {
+      await RoomRevocation.deleteOne({ sessionId: normId(sessionId), participantId: sKey }).catch(() => {});
+    }
   } else {
     room.rejectedStudents[studentId] = true;
+    room.rejectedStudents[sKey] = true;
     delete room.approvedStudents[studentId];
+    delete room.approvedStudents[sKey];
   }
 
   broadcastPendingRequests(sessionId);
@@ -2286,23 +2750,28 @@ function processJoinDecision(sessionId, studentId, approved) {
   };
   io.to(`${sessionId}_waiting_${studentId}`).emit('join_request_decision', decisionPayload);
   io.to(`student_${studentId}`).emit('join_request_decision', decisionPayload);
+  io.to(`user_${sKey}`).emit('join_request_decision', decisionPayload);
   if (approved) {
     io.to(`${sessionId}_waiting_${studentId}`).emit('join_approved', { studentId, approved: true, sessionId, roomId: sessionId });
     io.to(`student_${studentId}`).emit('join_approved', { studentId, approved: true, sessionId, roomId: sessionId });
-    io.emit('join_approved', { studentId, approved: true, sessionId, roomId: sessionId });
+    io.to(`user_${sKey}`).emit('join_approved', { studentId, approved: true, sessionId, roomId: sessionId });
   } else {
     io.to(`${sessionId}_waiting_${studentId}`).emit('join_rejected', { studentId, approved: false, sessionId, roomId: sessionId });
     io.to(`student_${studentId}`).emit('join_rejected', { studentId, approved: false, sessionId, roomId: sessionId });
-    io.emit('join_rejected', { studentId, approved: false, sessionId, roomId: sessionId });
+    io.to(`user_${sKey}`).emit('join_rejected', { studentId, approved: false, sessionId, roomId: sessionId });
   }
   return room;
 }
 
-// POST /api/sessions/:sessionId/respond-join - Trainer accepts or declines a student join request
-app.post('/api/sessions/:sessionId/respond-join', (req, res) => {
+// POST /api/sessions/:sessionId/respond-join (Strict Trainer Owner)
+app.post('/api/sessions/:sessionId/respond-join', requireAuth, requireRole('trainer'), async (req, res) => {
   const { sessionId } = req.params;
-  const { studentId, approved } = req.body;
-  const room = processJoinDecision(sessionId, studentId, approved);
+  const ownerCheck = await assertStrictTrainerSessionOwner(sessionId, req.user);
+  if (!ownerCheck.ok) {
+    return res.status(ownerCheck.status).json({ success: false, code: ownerCheck.code, message: ownerCheck.message });
+  }
+  const { studentId, approved } = req.body || {};
+  const room = await processJoinDecision(sessionId, studentId, approved);
 
   return res.json({
     success: true,
@@ -2310,12 +2779,16 @@ app.post('/api/sessions/:sessionId/respond-join', (req, res) => {
   });
 });
 
-// POST /api/sessions/:sessionId/join-requests/:studentId/decision - Compatible Decision Route
-app.post('/api/sessions/:sessionId/join-requests/:studentId/decision', (req, res) => {
+// POST /api/sessions/:sessionId/join-requests/:studentId/decision (Strict Trainer Owner)
+app.post('/api/sessions/:sessionId/join-requests/:studentId/decision', requireAuth, requireRole('trainer'), async (req, res) => {
   const { sessionId, studentId } = req.params;
+  const ownerCheck = await assertStrictTrainerSessionOwner(sessionId, req.user);
+  if (!ownerCheck.ok) {
+    return res.status(ownerCheck.status).json({ success: false, code: ownerCheck.code, message: ownerCheck.message });
+  }
   const { decision, approved } = req.body || {};
   const isApproved = typeof approved === 'boolean' ? approved : decision === 'approve';
-  const room = processJoinDecision(sessionId, studentId, isApproved);
+  const room = await processJoinDecision(sessionId, studentId, isApproved);
 
   return res.json({
     success: true,
@@ -2324,126 +2797,134 @@ app.post('/api/sessions/:sessionId/join-requests/:studentId/decision', (req, res
 });
 
 function muteStudentInRoom(sessionId, studentId) {
-  const rId = sessionId || 'SES-LIVE-101';
+  const rId = String(sessionId || '').trim();
   const sKey = normId(studentId);
-  if (!sKey) return;
-  const targets = new Set([rId]);
-  if (rId !== 'SES-LIVE-101' && liveRooms['SES-LIVE-101']) targets.add('SES-LIVE-101');
-  targets.forEach((id) => {
-    const room = getOrCreateLiveRoom(id);
-    if (!room.mutedStudents) room.mutedStudents = {};
-    room.mutedStudents[sKey] = true;
-    room.participants = (room.participants || []).map((p) =>
-      normId(p.instituteId) === sKey ? { ...p, isMicOn: false, mutedByTrainer: true } : p
-    );
-    io.to(`${id}_student_${studentId}`).emit('force_mute', { roomId: id, studentId });
-    io.to(`student_${studentId}`).emit('force_mute', { roomId: id, studentId });
-    io.to(id).emit('force_mute', { roomId: id, studentId });
-    io.to(id).emit('media_state', {
-      isMicOn: false,
-      senderId: studentId,
-      senderRole: 'student',
-    });
-    io.to(id).emit('room_state', {
-      participantCount: room.liveStudentCount || 1,
-      mode: room.mode,
-      participants: room.participants,
-      mutedStudents: Object.keys(room.mutedStudents),
-    });
+  if (!rId || !sKey) return;
+  const room = getOrCreateLiveRoom(rId);
+  if (!room.mutedStudents) room.mutedStudents = {};
+  room.mutedStudents[sKey] = true;
+  room.participants = (room.participants || []).map((p) =>
+    normId(p.instituteId) === sKey ? { ...p, isMicOn: false, mutedByTrainer: true } : p
+  );
+  io.to(`${rId}_student_${studentId}`).emit('force_mute', { roomId: rId, studentId });
+  io.to(`student_${studentId}`).emit('force_mute', { roomId: rId, studentId });
+  io.to(`user_${sKey}`).emit('force_mute', { roomId: rId, studentId });
+  io.to(rId).emit('media_state', {
+    isMicOn: false,
+    senderId: studentId,
+    senderRole: 'student',
+  });
+  io.to(rId).emit('room_state', {
+    participantCount: room.liveStudentCount || 1,
+    mode: room.mode,
+    participants: room.participants,
+    mutedStudents: Object.keys(room.mutedStudents),
   });
 }
 
 function unmuteStudentInRoom(sessionId, studentId) {
-  const rId = sessionId || 'SES-LIVE-101';
+  const rId = String(sessionId || '').trim();
   const sKey = normId(studentId);
-  if (!sKey) return;
-  const targets = new Set([rId]);
-  if (rId !== 'SES-LIVE-101' && liveRooms['SES-LIVE-101']) targets.add('SES-LIVE-101');
-  targets.forEach((id) => {
-    const room = getOrCreateLiveRoom(id);
-    if (room.mutedStudents) delete room.mutedStudents[sKey];
-    room.participants = (room.participants || []).map((p) =>
-      normId(p.instituteId) === sKey ? { ...p, mutedByTrainer: false } : p
-    );
-    io.to(`${id}_student_${studentId}`).emit('force_unmute', { roomId: id, studentId });
-    io.to(`student_${studentId}`).emit('force_unmute', { roomId: id, studentId });
-    io.to(id).emit('force_unmute', { roomId: id, studentId });
-    io.to(id).emit('room_state', {
-      participantCount: room.liveStudentCount || 1,
-      mode: room.mode,
-      participants: room.participants,
-      mutedStudents: Object.keys(room.mutedStudents || {}),
-    });
+  if (!rId || !sKey) return;
+  const room = getOrCreateLiveRoom(rId);
+  if (room.mutedStudents) delete room.mutedStudents[sKey];
+  room.participants = (room.participants || []).map((p) =>
+    normId(p.instituteId) === sKey ? { ...p, mutedByTrainer: false } : p
+  );
+  io.to(`${rId}_student_${studentId}`).emit('force_unmute', { roomId: rId, studentId });
+  io.to(`student_${studentId}`).emit('force_unmute', { roomId: rId, studentId });
+  io.to(`user_${sKey}`).emit('force_unmute', { roomId: rId, studentId });
+  io.to(rId).emit('room_state', {
+    participantCount: room.liveStudentCount || 1,
+    mode: room.mode,
+    participants: room.participants,
+    mutedStudents: Object.keys(room.mutedStudents || {}),
   });
 }
 
-function removeStudentFromRoom(sessionId, studentId) {
-  const rId = sessionId || 'SES-LIVE-101';
+async function removeStudentFromRoom(sessionId, studentId, removedBy = '') {
+  const rId = String(sessionId || '').trim();
   const sKey = normId(studentId);
-  if (!sKey) return;
-  const targets = new Set([rId]);
-  if (rId !== 'SES-LIVE-101' && liveRooms['SES-LIVE-101']) {
-    targets.add('SES-LIVE-101');
+  if (!rId || !sKey) return;
+  const room = getOrCreateLiveRoom(rId);
+  if (!room.removedStudents) room.removedStudents = {};
+  room.removedStudents[sKey] = true;
+  delete room.approvedStudents[studentId];
+  delete room.approvedStudents[sKey];
+  if (room.mutedStudents) delete room.mutedStudents[sKey];
+  room.pendingRequests = (room.pendingRequests || []).filter((r) => normId(r.instituteId) !== sKey);
+  const removedUser = (room.participants || []).find((p) => normId(p.instituteId) === sKey);
+  room.participants = (room.participants || []).filter((p) => normId(p.instituteId) !== sKey);
+  if (room.raisedHands && room.raisedHands[studentId]) {
+    delete room.raisedHands[studentId];
+    io.to(rId).emit('raised_hands_updated', getRaisedHandsForSession(rId));
   }
-  targets.forEach((id) => {
-    const room = getOrCreateLiveRoom(id);
-    if (!room.removedStudents) room.removedStudents = {};
-    room.removedStudents[sKey] = true;
-    delete room.approvedStudents[studentId];
-    delete room.approvedStudents[sKey];
-    if (room.mutedStudents) delete room.mutedStudents[sKey];
-    room.pendingRequests = (room.pendingRequests || []).filter((r) => normId(r.instituteId) !== sKey);
-    const removedUser = (room.participants || []).find((p) => normId(p.instituteId) === sKey);
-    room.participants = (room.participants || []).filter((p) => normId(p.instituteId) !== sKey);
-    if (room.raisedHands && room.raisedHands[studentId]) {
-      delete room.raisedHands[studentId];
-      io.to(id).emit('raised_hands_updated', getRaisedHandsForSession(id));
-    }
-    const currentCount = room.participants.filter((p) => p.online !== false).length || 1;
-    room.liveStudentCount = currentCount;
+  const currentCount = room.participants.filter((p) => p.online !== false).length || 1;
+  room.liveStudentCount = currentCount;
 
-    const kickPayload = {
-      roomId: id,
-      studentId,
-      message: 'You have been removed from the live class by the trainer.',
-    };
-    io.to(`${id}_student_${studentId}`).emit('removed_from_class', kickPayload);
-    io.to(`student_${studentId}`).emit('removed_from_class', kickPayload);
-    io.to(id).emit('removed_from_class', kickPayload);
-    io.to(id).emit('room_state', {
-      participantCount: currentCount,
-      mode: room.mode,
-      participants: room.participants,
-      mutedStudents: Object.keys(room.mutedStudents || {}),
-    });
-    io.to(id).emit('user_left', {
-      name: removedUser?.name || 'Student',
-      role: 'student',
-      instituteId: studentId,
-      participantCount: currentCount,
-      participants: room.participants,
-    });
+  if (isMongoConnected) {
+    await RoomRevocation.updateOne(
+      { sessionId: normId(rId), participantId: sKey },
+      { $set: { sessionId: normId(rId), participantId: sKey, role: 'student', removedBy: normId(removedBy), removedAt: new Date() } },
+      { upsert: true }
+    ).catch(() => {});
+  }
+
+  const kickPayload = {
+    roomId: rId,
+    studentId,
+    message: 'You have been removed from the live class by the trainer.',
+  };
+  io.to(`${rId}_student_${studentId}`).emit('removed_from_class', kickPayload);
+  io.to(`student_${studentId}`).emit('removed_from_class', kickPayload);
+  io.to(`user_${sKey}`).emit('removed_from_class', kickPayload);
+  io.to(rId).emit('room_state', {
+    participantCount: currentCount,
+    mode: room.mode,
+    participants: room.participants,
+    mutedStudents: Object.keys(room.mutedStudents || {}),
   });
+  io.to(rId).emit('user_left', {
+    name: removedUser?.name || 'Student',
+    role: 'student',
+    instituteId: studentId,
+    participantCount: currentCount,
+    participants: room.participants,
+  });
+
+  await disconnectParticipantEverywhere(rId, sKey, kickPayload.message);
 }
 
-app.post('/api/sessions/:sessionId/mute-student', (req, res) => {
+app.post('/api/sessions/:sessionId/mute-student', requireAuth, requireRole('trainer'), async (req, res) => {
   const { sessionId } = req.params;
+  const ownerCheck = await assertStrictTrainerSessionOwner(sessionId, req.user);
+  if (!ownerCheck.ok) {
+    return res.status(ownerCheck.status).json({ success: false, code: ownerCheck.code, message: ownerCheck.message });
+  }
   const { studentId } = req.body || {};
   muteStudentInRoom(sessionId, studentId);
   return res.json({ success: true });
 });
 
-app.post('/api/sessions/:sessionId/unmute-student', (req, res) => {
+app.post('/api/sessions/:sessionId/unmute-student', requireAuth, requireRole('trainer'), async (req, res) => {
   const { sessionId } = req.params;
+  const ownerCheck = await assertStrictTrainerSessionOwner(sessionId, req.user);
+  if (!ownerCheck.ok) {
+    return res.status(ownerCheck.status).json({ success: false, code: ownerCheck.code, message: ownerCheck.message });
+  }
   const { studentId } = req.body || {};
   unmuteStudentInRoom(sessionId, studentId);
   return res.json({ success: true });
 });
 
-app.post('/api/sessions/:sessionId/remove-student', (req, res) => {
+app.post('/api/sessions/:sessionId/remove-student', requireAuth, requireRole('trainer'), async (req, res) => {
   const { sessionId } = req.params;
+  const ownerCheck = await assertStrictTrainerSessionOwner(sessionId, req.user);
+  if (!ownerCheck.ok) {
+    return res.status(ownerCheck.status).json({ success: false, code: ownerCheck.code, message: ownerCheck.message });
+  }
   const { studentId } = req.body || {};
-  removeStudentFromRoom(sessionId, studentId);
+  await removeStudentFromRoom(sessionId, studentId, req.user.instituteId);
   return res.json({ success: true });
 });
 
@@ -2499,17 +2980,25 @@ function updateAndBroadcastHandRaise(sessionId, studentId, name, handRaised) {
   return list;
 }
 
-// POST /api/sessions/:sessionId/hand-raise - Reliable REST endpoint for Student query hand-raise
-app.post('/api/sessions/:sessionId/hand-raise', (req, res) => {
+// POST /api/sessions/:sessionId/hand-raise - Reliable REST endpoint for Student query hand-raise (Authenticated & Room-Scoped)
+app.post('/api/sessions/:sessionId/hand-raise', requireAuth, async (req, res) => {
   const { sessionId } = req.params;
-  const { studentId, name, handRaised } = req.body || {};
-  const list = updateAndBroadcastHandRaise(sessionId, studentId, name, !!handRaised);
+  const accessCheck = await assertSessionReadAccess(sessionId, req.user);
+  if (!accessCheck.ok) {
+    return res.status(accessCheck.status).json({ success: false, code: accessCheck.code, message: accessCheck.message });
+  }
+  const { handRaised } = req.body || {};
+  const list = updateAndBroadcastHandRaise(sessionId, req.user.instituteId, req.user.name, !!handRaised);
   return res.json({ success: true, raisedHands: list });
 });
 
-// GET /api/sessions/:sessionId/hand-raises - Trainer polls active raised-hand queries
-app.get('/api/sessions/:sessionId/hand-raises', (req, res) => {
+// GET /api/sessions/:sessionId/hand-raises - Trainer or approved student polls active raised-hand queries
+app.get('/api/sessions/:sessionId/hand-raises', requireAuth, async (req, res) => {
   const { sessionId } = req.params;
+  const accessCheck = await assertSessionReadAccess(sessionId, req.user);
+  if (!accessCheck.ok) {
+    return res.status(accessCheck.status).json({ success: false, code: accessCheck.code, message: accessCheck.message });
+  }
   return res.json({ success: true, raisedHands: getRaisedHandsForSession(sessionId) });
 });
 
@@ -2630,13 +3119,23 @@ function emitInternalMediaPcmToRoom(sessionId, pcmBuf, sampleRate = 24000, seq =
   }
 }
 
-// POST /api/sessions/:sessionId/screen-frame - Receives frames directly from Android Native Foreground Service or Browser/File Share
-app.post('/api/sessions/:sessionId/screen-frame', (req, res) => {
+// POST /api/sessions/:sessionId/screen-frame - Strict Trainer Owner Only
+app.post('/api/sessions/:sessionId/screen-frame', requireAuth, requireRole('trainer'), async (req, res) => {
   const { sessionId } = req.params;
-  const { active, frame, seq, presenterId, presenterName, presenterRole } = req.body || {};
+  const ownerCheck = await assertStrictTrainerSessionOwner(sessionId, req.user);
+  if (!ownerCheck.ok) {
+    return res.status(ownerCheck.status).json({ success: false, code: ownerCheck.code, message: ownerCheck.message });
+  }
+  const { active, frame, seq } = req.body || {};
 
   if (active && frame) {
-    const accepted = publishScreenFrameToRoom(sessionId, { frame, seq, presenterId, presenterName, presenterRole });
+    const accepted = publishScreenFrameToRoom(sessionId, {
+      frame,
+      seq,
+      presenterId: req.user.instituteId,
+      presenterName: req.user.name,
+      presenterRole: 'trainer',
+    });
     if (!accepted) {
       return res.json({ success: true, ignoredStale: true });
     }
@@ -2647,9 +3146,13 @@ app.post('/api/sessions/:sessionId/screen-frame', (req, res) => {
   return res.json({ success: true });
 });
 
-// GET /api/sessions/:sessionId/screen-frame - Poll fallback for latest background screen frame
-app.get('/api/sessions/:sessionId/screen-frame', (req, res) => {
+// GET /api/sessions/:sessionId/screen-frame - Poll fallback (Authenticated & Room-Scoped)
+app.get('/api/sessions/:sessionId/screen-frame', requireAuth, async (req, res) => {
   const { sessionId } = req.params;
+  const accessCheck = await assertSessionReadAccess(sessionId, req.user);
+  if (!accessCheck.ok) {
+    return res.status(accessCheck.status).json({ success: false, code: accessCheck.code, message: accessCheck.message });
+  }
   const screenRoom = findActiveScreenRoom(sessionId);
   const latestDataUrl = getLatestScreenFrameDataUrl(screenRoom);
   const sharing = !!(screenRoom.isScreenSharing && latestDataUrl);
@@ -2667,9 +3170,13 @@ app.get('/api/sessions/:sessionId/screen-frame', (req, res) => {
   });
 });
 
-// POST /api/sessions/:sessionId/audio-chunk - Receives internal device / media audio frames directly from Android Native Service
-app.post('/api/sessions/:sessionId/audio-chunk', (req, res) => {
+// POST /api/sessions/:sessionId/audio-chunk - Strict Trainer Owner Only
+app.post('/api/sessions/:sessionId/audio-chunk', requireAuth, requireRole('trainer'), async (req, res) => {
   const { sessionId } = req.params;
+  const ownerCheck = await assertStrictTrainerSessionOwner(sessionId, req.user);
+  if (!ownerCheck.ok) {
+    return res.status(ownerCheck.status).json({ success: false, code: ownerCheck.code, message: ownerCheck.message });
+  }
   const { audio, pcmBase64, sr, seq, senderId } = req.body || {};
   const sId = senderId || 'RW-MEDIA-AUDIO';
   const sUpper = String(sId).trim().toUpperCase();
@@ -2728,18 +3235,16 @@ const handleGetNotes = async (req, res) => {
     return res.status(500).json({ success: false, message: 'Failed to load class notes' });
   }
 };
-app.get('/api/notes', handleGetNotes);
-app.get('/api/notes/:sessionId', handleGetNotes);
+app.get('/api/notes', requireAuth, handleGetNotes);
+app.get('/api/notes/:sessionId', requireAuth, handleGetNotes);
 
-// POST /api/notes/upload - Trainer uploads a new note (PDF/Doc/Image/File)
-app.post('/api/notes/upload', async (req, res) => {
+// POST /api/notes/upload - Trainer uploads a new note (Trainer-only)
+app.post('/api/notes/upload', requireAuth, requireRole('trainer'), uploadRateLimiter, async (req, res) => {
   try {
     const {
       title,
       description,
       subject,
-      trainerName,
-      trainerId,
       fileName,
       fileType,
       fileSize,
@@ -2760,14 +3265,14 @@ app.post('/api/notes/upload', async (req, res) => {
       title: resolvedTitle,
       description: (description || '').trim(),
       subject: subject || 'Study Material',
-      trainerName: trainerName || 'Faculty Mentor',
-      trainerId: trainerId || 'TR-101',
+      trainerName: req.user.name || 'Faculty Mentor',
+      trainerId: req.user.instituteId,
       fileName: cleanFileName,
       fileType: fileType || 'text/plain',
       fileSize: fileSize || '24 KB',
       fileData:
         fileData ||
-        `RIZEWORLD INSTITUTE OF AI & DIGITAL MARKETING\n==================================================\nTitle: ${title}\nSubject: ${subject || 'AI & Digital Marketing'}\nTrainer: ${trainerName || 'Prof. Neha Sharma'}\n\n${description || ''}\n`,
+        `RIZEWORLD INSTITUTE OF AI & DIGITAL MARKETING\n==================================================\nTitle: ${title}\nSubject: ${subject || 'AI & Digital Marketing'}\nTrainer: ${req.user.name || 'Trainer'}\n\n${description || ''}\n`,
       uploadedDate: 'Just now',
       downloadsCount: 0,
     };
@@ -2777,8 +3282,7 @@ app.post('/api/notes/upload', async (req, res) => {
     }
     memoryNotes.unshift(newNote);
 
-    // Notify all connected students in real-time via Socket.IO
-    io.emit('notes_updated', {
+    io.to('authenticated_users').emit('notes_updated', {
       noteId: newNote.noteId,
       title: newNote.title,
       description: newNote.description,
@@ -2813,21 +3317,37 @@ app.post('/api/notes/upload', async (req, res) => {
   }
 });
 
-// DELETE /api/notes/:noteId - Trainer deletes a note
-app.delete('/api/notes/:noteId', async (req, res) => {
+// DELETE /api/notes/:noteId - Trainer deletes own note
+app.delete('/api/notes/:noteId', requireAuth, requireRole('trainer'), async (req, res) => {
   const { noteId } = req.params;
-  memoryNotes = memoryNotes.filter((n) => n.noteId !== noteId);
   if (isMongoConnected) {
-    try {
-      await Note.deleteOne({ noteId });
-    } catch (e) { }
+    const existing = await Note.findOne({ noteId }).lean();
+    if (existing && existing.trainerId && normId(existing.trainerId) !== req.user.instituteId) {
+      return res.status(403).json({ success: false, code: 'FORBIDDEN_NOTE_OWNER', message: 'You can only delete your own notes.' });
+    }
+    await Note.deleteOne({ noteId }).catch(() => {});
   }
-  io.emit('notes_updated', { deletedId: noteId });
+  memoryNotes = memoryNotes.filter((n) => n.noteId !== noteId);
+  io.to('authenticated_users').emit('notes_updated', { deletedId: noteId });
   return res.json({ success: true, message: 'Note deleted' });
 });
 
-// GET /api/notes/:noteId/download - Direct file download onto Student's Android phone / browser device
-app.get('/api/notes/:noteId/download', async (req, res) => {
+const SAFE_NOTE_MIME_ALLOWLIST = new Set([
+  'application/pdf',
+  'text/plain',
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-powerpoint',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+]);
+
+// GET /api/notes/:noteId/download - Direct file download onto Student's Android phone / browser device (Authenticated)
+app.get('/api/notes/:noteId/download', requireAuth, async (req, res) => {
   try {
     const { noteId } = req.params;
     let note = memoryNotes.find((n) => n.noteId === noteId);
@@ -2847,8 +3367,10 @@ app.get('/api/notes/:noteId/download', async (req, res) => {
     if (note.fileData && note.fileData.startsWith('data:')) {
       const matches = note.fileData.match(/^data:([^;]+);base64,(.+)$/);
       if (matches) {
-        const mimeType = matches[1];
+        const rawMime = String(matches[1] || '').toLowerCase().trim();
+        const mimeType = SAFE_NOTE_MIME_ALLOWLIST.has(rawMime) ? rawMime : 'application/octet-stream';
         const buffer = Buffer.from(matches[2], 'base64');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader('Content-Type', mimeType);
         res.setHeader('Content-Disposition', `attachment; filename="${safeFileName}"`);
         res.setHeader('Content-Length', buffer.length);
@@ -2873,15 +3395,214 @@ app.get('/api/notes/:noteId/download', async (req, res) => {
 // ==========================================
 // SOCKET.IO REAL-TIME LIVE CLASSROOM EVENTS
 // ==========================================
+async function authenticateSocketStream(socket, channelName) {
+  if (!isMongoConnected || !isSecurityIndexesVerified() || !revocationSyncHealthy) {
+    const err = new Error('AUTH_VERIFICATION_UNAVAILABLE');
+    err.data = { code: 'AUTH_VERIFICATION_UNAVAILABLE' };
+    throw err;
+  }
+  const token = String(socket.handshake?.auth?.token || '').trim();
+  if (!token) {
+    const err = new Error('AUTH_REQUIRED');
+    err.data = { code: 'AUTH_REQUIRED' };
+    throw err;
+  }
+  const decoded = verifyJwtStrict(token, 'socket_stream');
+  await assertNotRevoked(decoded, isMongoConnected);
+
+  const sessionId = normId(decoded.sessionId);
+  const participantId = normId(decoded.instituteId);
+  const role = String(decoded.role || 'student').toLowerCase();
+  if (!sessionId || !participantId) {
+    const err = new Error('INVALID_STREAM_TOKEN');
+    err.data = { code: 'INVALID_STREAM_TOKEN' };
+    throw err;
+  }
+
+  if (sessionId !== 'DASHBOARD') {
+    if (role === 'trainer') {
+      const ownerCheck = await assertStrictTrainerSessionOwner(sessionId, { instituteId: participantId, role });
+      if (!ownerCheck.ok) {
+        const err = new Error(ownerCheck.code || 'FORBIDDEN_SESSION_OWNER');
+        err.data = { code: ownerCheck.code || 'FORBIDDEN_SESSION_OWNER' };
+        throw err;
+      }
+    } else {
+      const removed = await isParticipantRemovedPersistent(sessionId, participantId, isMongoConnected);
+      if (removed) {
+        const err = new Error('REMOVED_FROM_CLASS');
+        err.data = { code: 'REMOVED_FROM_CLASS' };
+        throw err;
+      }
+    }
+  }
+
+  const connectionId = crypto.randomUUID();
+  const slotRes = await reserveStreamSlot({
+    connectionId,
+    userId: String(decoded.id || decoded.sub || participantId),
+    participantId,
+    sessionId,
+    channel: channelName,
+    isMongoConnected,
+  });
+  if (!slotRes.ok) {
+    const err = new Error(slotRes.code || 'CONNECTION_LIMIT_EXCEEDED');
+    err.data = { code: slotRes.code || 'CONNECTION_LIMIT_EXCEEDED' };
+    throw err;
+  }
+
+  socket.data.user = {
+    id: String(decoded.id || decoded.sub || participantId),
+    instituteId: participantId,
+    role,
+    name: String(decoded.name || ''),
+    jti: String(decoded.jti || ''),
+    parentAccessJti: String(decoded.parentAccessJti || ''),
+  };
+  socket.data.streamSessionId = sessionId;
+  socket.data.streamChannel = channelName;
+  socket.data.connectionId = connectionId;
+}
+
+io.use((socket, next) => {
+  authenticateSocketStream(socket, 'socket_main')
+    .then(() => next())
+    .catch((err) => next(err));
+});
+
+voiceNs.use((socket, next) => {
+  authenticateSocketStream(socket, 'socket_voice')
+    .then(() => next())
+    .catch((err) => next(err));
+});
+
+function recordSocketPermissionDenial(socket, code = 'FORBIDDEN', message = 'Permission denied') {
+  try {
+    const now = Date.now();
+    const history = (socket.data.denialTimestamps || []).filter((ts) => now - ts < 10000);
+    history.push(now);
+    socket.data.denialTimestamps = history;
+    if (history.length >= 5) {
+      socket.emit('auth_error', { code: 'FORBIDDEN_ABUSE', message: 'Repeated unauthorized operations.' });
+      socket.disconnect(true);
+      return;
+    }
+    socket.emit('permission_denied', { code, message });
+  } catch (_) {}
+}
+
+async function verifySocketSensitiveOp(socket, rId, { requireTrainer = false, requireApprovedStudent = false } = {}) {
+  const user = socket.data?.user;
+  if (!user) return false;
+  if (!isMongoConnected || !isSecurityIndexesVerified() || !revocationSyncHealthy) {
+    socket.emit('auth_error', { code: 'AUTH_VERIFICATION_UNAVAILABLE', message: 'Authorization verification unavailable.' });
+    socket.disconnect(true);
+    return false;
+  }
+  try {
+    await assertNotRevoked({ jti: user.jti, parentAccessJti: user.parentAccessJti }, isMongoConnected);
+    if (requireTrainer) {
+      if (socket.data.streamSessionId === 'DASHBOARD') {
+        recordSocketPermissionDenial(socket, 'FORBIDDEN_DASHBOARD_SCOPE', 'Dashboard sockets cannot moderate sessions.');
+        return false;
+      }
+      const ownerCheck = await assertStrictTrainerSessionOwner(rId, user);
+      if (!ownerCheck.ok) {
+        if (ownerCheck.status === 503) {
+          socket.emit('auth_error', { code: 'AUTH_VERIFICATION_UNAVAILABLE', message: ownerCheck.message });
+          socket.disconnect(true);
+        } else {
+          recordSocketPermissionDenial(socket, ownerCheck.code || 'FORBIDDEN_SESSION_OWNER', ownerCheck.message);
+        }
+        return false;
+      }
+      return true;
+    }
+    if (user.role !== 'trainer') {
+      const removed = await isParticipantRemovedPersistent(rId, user.instituteId, isMongoConnected);
+      if (removed) {
+        socket.emit('removed_from_class', { roomId: rId, studentId: user.instituteId, message: 'Removed from class.' });
+        socket.disconnect(true);
+        return false;
+      }
+      if (requireApprovedStudent) {
+        const room = liveRooms[rId];
+        const sKey = user.instituteId;
+        if (!room || !room.approvedStudents?.[sKey]) {
+          recordSocketPermissionDenial(socket, 'APPROVAL_REQUIRED', 'Trainer approval required.');
+          return false;
+        }
+      }
+    }
+    return true;
+  } catch (err) {
+    const code = err?.code === 'TOKEN_REVOKED' ? 'TOKEN_REVOKED' : 'AUTH_VERIFICATION_UNAVAILABLE';
+    socket.emit('auth_error', { code, message: err?.message || 'Authorization verification failed.' });
+    socket.disconnect(true);
+    return false;
+  }
+}
+
 io.on('connection', (socket) => {
-  // Join a live room
-  socket.on('join_class', async ({ roomId, user }) => {
-    const isTrainerUser =
-      (user && user.role && user.role.toLowerCase() === 'trainer') ||
-      (user && user.instituteId && String(user.instituteId).startsWith('RW-TRN'));
+  const authUser = socket.data.user;
+  const connId = socket.data.connectionId;
+  const streamSessionId = socket.data.streamSessionId;
+  socket.join('authenticated_users');
+  socket.join(`user_${authUser.instituteId}`);
+
+  const hbTimer = setInterval(async () => {
+    const ok = await renewStreamSlot({
+      participantId: authUser.instituteId,
+      sessionId: streamSessionId,
+      channel: 'socket_main',
+      connectionId: connId,
+      isMongoConnected,
+    });
+    if (!ok) {
+      clearInterval(hbTimer);
+      try { socket.disconnect(true); } catch (_) {}
+    }
+  }, 15000);
+
+  socket.on('disconnect', () => {
+    clearInterval(hbTimer);
+    releaseStreamSlot({
+      participantId: authUser.instituteId,
+      sessionId: streamSessionId,
+      channel: 'socket_main',
+      connectionId: connId,
+      isMongoConnected,
+    });
+  });
+
+  // Join a live room (identity always derived from verified JWT; DASHBOARD sockets cannot join live rooms)
+  socket.on('join_class', async ({ roomId }) => {
+    const user = socket.data.user;
+    if (normId(streamSessionId) === 'DASHBOARD') {
+      recordSocketPermissionDenial(socket, 'FORBIDDEN_DASHBOARD_SCOPE', 'Dashboard sockets cannot join live rooms.');
+      return;
+    }
+    const targetRoomId = String(roomId || streamSessionId || '').trim();
+    if (!targetRoomId || normId(targetRoomId) !== normId(streamSessionId)) {
+      socket.emit('join_error', { code: 'FORBIDDEN_SESSION', message: 'Stream token not scoped for this session.' });
+      return;
+    }
+    if (!isMongoConnected || !isSecurityIndexesVerified() || !revocationSyncHealthy) {
+      socket.emit('auth_error', { code: 'AUTH_VERIFICATION_UNAVAILABLE', message: 'Authorization verification unavailable.' });
+      socket.disconnect(true);
+      return;
+    }
+    const isTrainerUser = user.role === 'trainer';
 
     if (!isTrainerUser) {
-      const access = await verifyStudentOnlineAccess(user?.instituteId).catch(() => ({
+      const removed = await isParticipantRemovedPersistent(targetRoomId, user.instituteId, isMongoConnected).catch(() => true);
+      if (removed) {
+        socket.emit('removed_from_class', { roomId: targetRoomId, studentId: user.instituteId });
+        socket.disconnect(true);
+        return;
+      }
+      const access = await verifyStudentOnlineAccess(user.instituteId).catch(() => ({
         allowed: false,
         reason: 'Could not verify Online Batch enrollment.',
       }));
@@ -2894,19 +3615,18 @@ io.on('connection', (socket) => {
       }
     }
 
-    socket.join(roomId);
-    socket.roomId = roomId;
+    socket.join(targetRoomId);
+    socket.roomId = targetRoomId;
     socket.user = user;
 
-    const room = getOrCreateLiveRoom(roomId);
+    const room = getOrCreateLiveRoom(targetRoomId);
 
     if (isTrainerUser) {
       room.trainerSocketId = socket.id;
-      socket.join(`${roomId}_trainers`);
+      socket.join(`${targetRoomId}_trainers`);
       socket.join('all_trainers');
-      // Send any waiting student join requests & raised-hand queries immediately to the trainer
-      socket.emit('join_requests_updated', getPendingRequestsForSession('SES-LIVE-101'));
-      socket.emit('raised_hands_updated', getRaisedHandsForSession('SES-LIVE-101'));
+      socket.emit('join_requests_updated', getPendingRequestsForSession(targetRoomId));
+      socket.emit('raised_hands_updated', getRaisedHandsForSession(targetRoomId));
     }
 
     // Join student/trainer targeted peer room for 1-to-1 WebRTC signaling
@@ -2978,23 +3698,65 @@ io.on('connection', (socket) => {
     }
   });
 
-  // Student student_login event
-  socket.on('student_login', ({ studentId, studentName, sessionId }) => {
-    const rId = sessionId || 'SES-LIVE-101';
+  // Student student_login event (identity forced from verified JWT; requires valid Session + online batch + not removed)
+  socket.on('student_login', async ({ sessionId } = {}) => {
+    const user = socket.data.user;
+    if (!user || user.role !== 'student') {
+      recordSocketPermissionDenial(socket, 'FORBIDDEN_ROLE', 'Student role required.');
+      return;
+    }
+    if (!isMongoConnected || !isSecurityIndexesVerified() || !revocationSyncHealthy) {
+      socket.emit('auth_error', { code: 'AUTH_VERIFICATION_UNAVAILABLE', message: 'Authorization unavailable.' });
+      socket.disconnect(true);
+      return;
+    }
+    const rId = String(sessionId || '').trim();
+    if (!rId) return;
+    const studentId = user.instituteId;
+    const removed = await isParticipantRemovedPersistent(rId, studentId, isMongoConnected).catch(() => true);
+    if (removed) {
+      socket.emit('join_rejected', { roomId: rId, studentId, code: 'REMOVED_FROM_CLASS', message: 'Removed from class.' });
+      return;
+    }
+    const access = await verifyStudentOnlineAccess(studentId).catch(() => ({ allowed: false, reason: 'Verification failed.' }));
+    if (!access.allowed) {
+      socket.emit('join_rejected', { roomId: rId, studentId, code: 'ONLINE_BATCH_REQUIRED', message: access.reason });
+      return;
+    }
     socket.join(`${rId}_waiting_${studentId}`);
     socket.join(`student_${studentId}`);
-    console.log(`👤 [Student Login] ${studentName} (${studentId}) logged in, listening to waiting room ${rId}`);
+    console.log(`👤 [Student Login] ${user.name} (${studentId}) listening to waiting room ${rId}`);
   });
 
-  // Student clicks "Join Live Class Now" -> enters waiting room & sends real-time admission request to Trainer
-  const handleIncomingJoinRequest = async (payload) => {
-    const roomId = payload.roomId || payload.sessionId || 'SES-LIVE-101';
-    const student = payload.student || payload;
-    const studentId = student.instituteId || student.studentId || student.id;
-    const studentName = student.name || student.studentName || 'Student';
-    const batch = student.batch || 'AI & Digital Marketing';
-
+  // Student clicks "Join Live Class Now" (identity forced from verified JWT; fails closed on DB outage)
+  const handleIncomingJoinRequest = async (payload = {}) => {
+    const user = socket.data.user;
+    if (!user || user.role !== 'student') {
+      recordSocketPermissionDenial(socket, 'FORBIDDEN_ROLE', 'Student role required.');
+      return;
+    }
+    if (!isMongoConnected || !isSecurityIndexesVerified() || !revocationSyncHealthy) {
+      socket.emit('auth_error', { code: 'AUTH_VERIFICATION_UNAVAILABLE', message: 'Authorization unavailable.' });
+      socket.disconnect(true);
+      return;
+    }
+    const roomId = String(payload.roomId || payload.sessionId || '').trim();
+    const studentId = user.instituteId;
+    const studentName = user.name || 'Student';
+    const batch = payload.student?.batch || payload.batch || 'AI & Digital Marketing';
     if (!roomId || !studentId) return;
+
+    const sessionExists = await Session.exists({ sessionId: roomId }).catch(() => null);
+    if (!sessionExists) {
+      socket.emit('join_rejected', { roomId, studentId, code: 'SESSION_NOT_FOUND', message: 'Class session not found.' });
+      return;
+    }
+
+    const removed = await isParticipantRemovedPersistent(roomId, studentId, isMongoConnected).catch(() => true);
+    if (removed) {
+      socket.emit('join_rejected', { roomId, studentId, code: 'REMOVED_FROM_CLASS', message: 'You were removed from this class.' });
+      return;
+    }
 
     const access = await verifyStudentOnlineAccess(studentId).catch(() => ({
       allowed: false,
@@ -3016,70 +3778,78 @@ io.on('connection', (socket) => {
     const room = getOrCreateLiveRoom(roomId);
     delete room.rejectedStudents[studentId];
 
-    // Add to pending requests if not already present
-    const existing = room.pendingRequests.find((r) => r.instituteId === studentId);
+    const existing = room.pendingRequests.find((r) => normId(r.instituteId) === studentId);
     if (!existing) {
       room.pendingRequests.push({
         instituteId: studentId,
         name: studentName,
-        batch: batch,
+        batch: access.onlineBatch?.batch_name || batch,
+        sessionId: roomId,
+        roomId,
         requestedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       });
     }
 
     console.log(`📥 [Socket Join Request] Student ${studentName} (${studentId}) requested room ${roomId}`);
-
-    // Notify trainer in the live room & dashboard immediately
     broadcastPendingRequests(roomId);
   };
 
   socket.on('request_join_class', handleIncomingJoinRequest);
   socket.on('request_join', handleIncomingJoinRequest);
 
-  // Student cancels waiting request
-  const handleCancelRequest = (payload) => {
-    const roomId = payload.roomId || payload.sessionId || 'SES-LIVE-101';
-    const studentId = payload.studentId || payload.student?.instituteId;
+  // Student cancels waiting request (identity forced from verified JWT)
+  const handleCancelRequest = (payload = {}) => {
+    const user = socket.data.user;
+    if (!user) return;
+    const roomId = String(payload.roomId || payload.sessionId || '').trim();
+    const studentId = user.instituteId;
     const room = liveRooms[roomId];
     if (!room) return;
-    room.pendingRequests = (room.pendingRequests || []).filter((r) => r.instituteId !== studentId);
+    room.pendingRequests = (room.pendingRequests || []).filter((r) => normId(r.instituteId) !== studentId);
     broadcastPendingRequests(roomId);
   };
 
   socket.on('cancel_join_request', handleCancelRequest);
   socket.on('cancel_request', handleCancelRequest);
 
-  // Trainer clicks Accept or Reject on the Live Screen
-  socket.on('trainer_respond_join', ({ roomId, studentId, approved }) => {
-    const rId = roomId || 'SES-LIVE-101';
+  // Trainer clicks Accept or Reject on the Live Screen (Strict Trainer Owner)
+  socket.on('trainer_respond_join', async ({ roomId, studentId, approved }) => {
+    const rId = roomId || socket.roomId || socket.data.streamSessionId;
+    if (!(await verifySocketSensitiveOp(socket, rId, { requireTrainer: true }))) return;
     console.log(`📢 [Trainer Decision] Student ${studentId} -> ${approved ? 'APPROVED' : 'REJECTED'}`);
-    processJoinDecision(rId, studentId, approved);
+    await processJoinDecision(rId, studentId, approved);
   });
 
-  socket.on('trainer_mute_student', ({ roomId, studentId }) => {
-    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+  socket.on('trainer_mute_student', async ({ roomId, studentId }) => {
+    const rId = roomId || socket.roomId || socket.data.streamSessionId;
+    if (!(await verifySocketSensitiveOp(socket, rId, { requireTrainer: true }))) return;
     muteStudentInRoom(rId, studentId);
   });
 
-  socket.on('trainer_unmute_student', ({ roomId, studentId }) => {
-    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+  socket.on('trainer_unmute_student', async ({ roomId, studentId }) => {
+    const rId = roomId || socket.roomId || socket.data.streamSessionId;
+    if (!(await verifySocketSensitiveOp(socket, rId, { requireTrainer: true }))) return;
     unmuteStudentInRoom(rId, studentId);
   });
 
-  socket.on('trainer_remove_student', ({ roomId, studentId }) => {
-    const rId = roomId || socket.roomId || 'SES-LIVE-101';
-    removeStudentFromRoom(rId, studentId);
+  socket.on('trainer_remove_student', async ({ roomId, studentId }) => {
+    const rId = roomId || socket.roomId || socket.data.streamSessionId;
+    if (!(await verifySocketSensitiveOp(socket, rId, { requireTrainer: true }))) return;
+    await removeStudentFromRoom(rId, studentId, socket.data.user.instituteId);
   });
 
-  // Student sends question in "Ask Trainer"
-  // Specification: Only reaches trainer (and echoed to this student). Other students CANNOT see it.
-  socket.on('ask_question', ({ roomId, text }) => {
-    if (!socket.user || socket.user.role !== 'student') return;
-    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+  // Student sends question in "Ask Trainer" (Approved student only)
+  socket.on('ask_question', async ({ roomId, text }) => {
+    const rId = roomId || socket.roomId || socket.data.streamSessionId;
+    if (!socket.data.user || socket.data.user.role !== 'student') {
+      recordSocketPermissionDenial(socket, 'FORBIDDEN_ROLE', 'Student role required.');
+      return;
+    }
+    if (!(await verifySocketSensitiveOp(socket, rId, { requireApprovedStudent: true }))) return;
     const room = getOrCreateLiveRoom(rId);
 
-    const studentId = socket.user.instituteId || 'RW-STU-2026';
-    const studentName = socket.user.name || 'Student';
+    const studentId = socket.data.user.instituteId;
+    const studentName = socket.data.user.name || 'Student';
 
     const msg = {
       id: `msg-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
@@ -3108,11 +3878,11 @@ io.on('connection', (socket) => {
     }
   });
 
-  // Trainer replies to a specific student
-  // Specification: Reaches only that student and the trainer
-  socket.on('trainer_reply', ({ roomId, studentId, text }) => {
-    if (!socket.user || socket.user.role !== 'trainer') return;
-    const room = getOrCreateLiveRoom(roomId);
+  // Trainer replies to a specific student (Strict Trainer Owner)
+  socket.on('trainer_reply', async ({ roomId, studentId, text }) => {
+    const rId = roomId || socket.roomId || socket.data.streamSessionId;
+    if (!(await verifySocketSensitiveOp(socket, rId, { requireTrainer: true }))) return;
+    const room = getOrCreateLiveRoom(rId);
 
     const existingStudentMsg = (room.messagesByStudent[studentId] || []).find(
       (m) => m.studentName
@@ -3141,14 +3911,24 @@ io.on('connection', (socket) => {
   });
 
   // Web chat bridge: routes student chat into private trainer Q&A alert or trainer reply broadcast
-  socket.on('send_message', ({ roomId, msg }) => {
+  socket.on('send_message', async ({ roomId, msg }) => {
     if (!msg || !msg.text) return;
-    const rId = roomId || socket.roomId || 'SES-LIVE-101';
-    const room = getOrCreateLiveRoom(rId);
-    const isTrainerMsg = Boolean(msg.isTrainer || socket.user?.role === 'trainer');
-    if (!isTrainerMsg) {
-      const studentId = socket.user?.instituteId || msg.studentId || 'RW-STU-2026';
-      const studentName = socket.user?.name || msg.sender || 'Student';
+    const rId = roomId || socket.roomId || socket.data.streamSessionId;
+    const user = socket.data.user;
+    if (!user) return;
+    const isTrainerMsg = user.role === 'trainer';
+    if (isTrainerMsg) {
+      if (!(await verifySocketSensitiveOp(socket, rId, { requireTrainer: true }))) return;
+      socket.to(rId).emit('new_message', {
+        ...msg,
+        fromRole: 'trainer',
+        sender: user.name || 'Trainer',
+      });
+    } else {
+      if (!(await verifySocketSensitiveOp(socket, rId, { requireApprovedStudent: true }))) return;
+      const room = getOrCreateLiveRoom(rId);
+      const studentId = user.instituteId;
+      const studentName = user.name || 'Student';
       const normalized = {
         id: msg.id || `msg-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
         roomId: rId,
@@ -3166,27 +3946,23 @@ io.on('connection', (socket) => {
       if (room.trainerSocketId) {
         io.to(room.trainerSocketId).emit('trainer_received_question', normalized);
       }
-    } else {
-      socket.to(rId).emit('new_message', {
-        ...msg,
-        fromRole: 'trainer',
-        sender: msg.sender || socket.user?.name || 'Prof. Neha Sharma',
-      });
     }
   });
 
-  // Trainer switches Main Area Mode (Shared Screen, Whiteboard, or Camera Video)
-  socket.on('switch_mode', ({ roomId, mode }) => {
-    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+  // Trainer switches Main Area Mode (Strict Trainer Owner)
+  socket.on('switch_mode', async ({ roomId, mode }) => {
+    const rId = roomId || socket.roomId || socket.data.streamSessionId;
     if (!mode) return;
+    if (!(await verifySocketSensitiveOp(socket, rId, { requireTrainer: true }))) return;
     const room = getOrCreateLiveRoom(rId);
     room.mode = mode;
     io.to(rId).emit('mode_switched', { mode });
   });
 
-  // Real-time Cross-App Screen Share Frame Relay (from Android MediaProjection or DisplayMedia — Trainer or Student)
-  socket.on('screen_frame', ({ roomId, frame, seq, presenterId, presenterName, presenterRole }) => {
-    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+  // Real-time Cross-App Screen Share Frame Relay (Strict Trainer Owner)
+  socket.on('screen_frame', async ({ roomId, frame, seq }) => {
+    const rId = roomId || socket.roomId || socket.data.streamSessionId;
+    if (!(await verifySocketSensitiveOp(socket, rId, { requireTrainer: true }))) return;
     const room = getOrCreateLiveRoom(rId);
     const frameSeq = Number(seq) || 0;
     if (
@@ -3201,9 +3977,9 @@ io.on('connection', (socket) => {
     room.isScreenSharing = true;
     room.latestScreenFrame = frame;
     room.screenFrameSeq = frameSeq > 0 ? frameSeq : (room.screenFrameSeq || 0) + 1;
-    room.screenPresenterId = presenterId || (socket.user && socket.user.instituteId) || '';
-    room.screenPresenterName = presenterName || (socket.user && socket.user.name) || 'Presenter';
-    room.screenPresenterRole = presenterRole || (socket.user && socket.user.role) || 'trainer';
+    room.screenPresenterId = socket.data.user.instituteId;
+    room.screenPresenterName = socket.data.user.name || 'Presenter';
+    room.screenPresenterRole = 'trainer';
     if (room.mode !== 'screen') {
       room.mode = 'screen';
       io.to(rId).emit('mode_switched', { mode: 'screen' });
@@ -3218,9 +3994,10 @@ io.on('connection', (socket) => {
     });
   });
 
-  // Screen Share Status Toggle
-  socket.on('screen_share_state', ({ roomId, active, presenterId, presenterName, presenterRole }) => {
-    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+  // Screen Share Status Toggle (Strict Trainer Owner)
+  socket.on('screen_share_state', async ({ roomId, active }) => {
+    const rId = roomId || socket.roomId || socket.data.streamSessionId;
+    if (!(await verifySocketSensitiveOp(socket, rId, { requireTrainer: true }))) return;
     const room = getOrCreateLiveRoom(rId);
     room.isScreenSharing = !!active;
     if (!active) {
@@ -3235,9 +4012,9 @@ io.on('connection', (socket) => {
       }
     } else {
       room.mode = 'screen';
-      room.screenPresenterId = presenterId || (socket.user && socket.user.instituteId) || '';
-      room.screenPresenterName = presenterName || (socket.user && socket.user.name) || 'Presenter';
-      room.screenPresenterRole = presenterRole || (socket.user && socket.user.role) || 'trainer';
+      room.screenPresenterId = socket.data.user.instituteId;
+      room.screenPresenterName = socket.data.user.name || 'Presenter';
+      room.screenPresenterRole = 'trainer';
       io.to(rId).emit('mode_switched', { mode: 'screen' });
     }
     socket.to(rId).emit('screen_share_state', {
@@ -3248,94 +4025,135 @@ io.on('connection', (socket) => {
     });
   });
 
-  // Real-time Camera Video Call Frame Relay (Supports Trainer AND Multiple Students!)
-  socket.on('video_frame', ({ roomId, frame, senderId, senderRole, senderName }) => {
-    const rId = roomId || socket.roomId || 'SES-LIVE-101';
-    const rRole = senderRole || (socket.user && socket.user.role) || 'student';
-    if (rRole === 'trainer' && frame) {
-      const room = getOrCreateLiveRoom(rId);
+  // Real-time Camera Video Call Frame Relay (Trainer OR Approved Student — independent of mic mute!)
+  socket.on('video_frame', ({ roomId, frame }) => {
+    if (!isMongoConnected || !isSecurityIndexesVerified() || !revocationSyncHealthy) {
+      socket.emit('auth_error', { code: 'AUTH_VERIFICATION_UNAVAILABLE', message: 'Authorization unavailable.' });
+      socket.disconnect(true);
+      return;
+    }
+    const rId = roomId || socket.roomId || socket.data.streamSessionId;
+    const user = socket.data.user;
+    if (!user || !frame || socket.data.streamSessionId === 'DASHBOARD') return;
+    const room = getOrCreateLiveRoom(rId);
+    const sKey = user.instituteId;
+    if (user.role !== 'trainer') {
+      if (room.removedStudents?.[sKey]) {
+        socket.disconnect(true);
+        return;
+      }
+      if (!room.approvedStudents?.[sKey]) {
+        recordSocketPermissionDenial(socket, 'APPROVAL_REQUIRED', 'Approval required to publish camera.');
+        return;
+      }
+    } else {
       room.trainerCameraOn = true;
       room.latestTrainerVideoFrame = frame;
     }
     socket.to(rId).emit('video_frame', {
       frame,
-      senderId: senderId || (socket.user && socket.user.instituteId) || 'RW-STU',
-      senderRole: rRole,
-      senderName: senderName || (socket.user && socket.user.name) || 'Student',
+      senderId: sKey,
+      senderRole: user.role,
+      senderName: user.name || 'Participant',
     });
   });
 
-  // Camera / Mic State Sync (Supports Trainer AND Multiple Students!)
-  socket.on('media_state', ({ roomId, isMicOn, isCameraOn, senderId, senderRole, senderName }) => {
-    const rId = roomId || socket.roomId || 'SES-LIVE-101';
-    const rRole = senderRole || (socket.user && socket.user.role) || 'student';
+  // Camera / Mic State Sync (Identity from verified JWT; mic mute enforced)
+  socket.on('media_state', ({ roomId, isMicOn, isCameraOn }) => {
+    if (!isMongoConnected || !isSecurityIndexesVerified() || !revocationSyncHealthy) {
+      socket.emit('auth_error', { code: 'AUTH_VERIFICATION_UNAVAILABLE', message: 'Authorization unavailable.' });
+      socket.disconnect(true);
+      return;
+    }
+    const rId = roomId || socket.roomId || socket.data.streamSessionId;
+    const user = socket.data.user;
+    if (!user || socket.data.streamSessionId === 'DASHBOARD') return;
     const room = getOrCreateLiveRoom(rId);
-    if (rRole === 'trainer') {
-      if (typeof isMicOn === 'boolean') room.trainerMicOn = isMicOn;
+    const sKey = user.instituteId;
+    if (user.role !== 'trainer' && (room.removedStudents?.[sKey] || !room.approvedStudents?.[sKey])) return;
+    const effectiveMicOn = user.role !== 'trainer' && room.mutedStudents?.[sKey] ? false : isMicOn;
+    if (user.role === 'trainer') {
+      if (typeof effectiveMicOn === 'boolean') room.trainerMicOn = effectiveMicOn;
       if (typeof isCameraOn === 'boolean') {
         room.trainerCameraOn = isCameraOn;
         if (!isCameraOn) room.latestTrainerVideoFrame = null;
       }
     }
     socket.to(rId).emit('media_state', {
-      isMicOn,
+      isMicOn: effectiveMicOn,
       isCameraOn,
-      senderId: senderId || (socket.user && socket.user.instituteId) || 'RW-STU',
-      senderRole: rRole,
-      senderName: senderName || (socket.user && socket.user.name) || 'Student',
+      senderId: sKey,
+      senderRole: user.role,
+      senderName: user.name || 'Participant',
     });
   });
 
-  // Real-time WebRTC Signaling Relay (Audio-only Opus P2P star topology with targeted peer delivery)
-  socket.on('webrtc_signal', ({ roomId, toId, fromId, fromRole, fromName, signal } = {}) => {
-    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+  // Real-time WebRTC Signaling Relay (fromId forced from verified JWT)
+  socket.on('webrtc_signal', async ({ roomId, toId, signal } = {}) => {
+    const rId = roomId || socket.roomId || socket.data.streamSessionId;
+    const user = socket.data.user;
     const target = normId(toId);
-    if (!target || !signal) return;
+    if (!user || !target || !signal || socket.data.streamSessionId === 'DASHBOARD') return;
+    if (!(await verifySocketSensitiveOp(socket, rId, { requireApprovedStudent: user.role !== 'trainer' }))) return;
     io.to(`${rId}_peer_${target}`).emit('webrtc_signal', {
       roomId: rId,
-      fromId: normId(fromId || socket.user?.instituteId),
-      fromRole: fromRole || socket.user?.role || 'student',
-      fromName: fromName || socket.user?.name || 'Participant',
+      fromId: user.instituteId,
+      fromRole: user.role,
+      fromName: user.name || 'Participant',
       toId: target,
       signal,
     });
   });
 
-  socket.on('webrtc_ready', ({ roomId, peerId, role } = {}) => {
-    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+  socket.on('webrtc_ready', ({ roomId } = {}) => {
+    const rId = roomId || socket.roomId || socket.data.streamSessionId;
+    const user = socket.data.user;
+    if (!user || !socket.roomId || socket.data.streamSessionId === 'DASHBOARD') return;
     socket.to(rId).emit('webrtc_ready', {
-      peerId: normId(peerId || socket.user?.instituteId),
-      role: role || socket.user?.role || 'student',
+      peerId: user.instituteId,
+      role: user.role,
     });
   });
 
-  // Real-time Microphone Audio Stream Relay (Legacy WAV/WebM chunks + Ultra-low-latency PCM)
-  // Drops any audio from trainer-muted students at the server so NOBODY in class can hear them!
-  socket.on('audio_chunk', ({ roomId, audio, senderId }) => {
-    const rId = roomId || socket.roomId || 'SES-LIVE-101';
-    const room = liveRooms[rId];
-    const sKey = normId(senderId || socket.user?.instituteId);
-    if (room && sKey && room.mutedStudents && room.mutedStudents[sKey]) {
+  // Real-time Microphone Audio Stream Relay (Identity from verified JWT; drops muted/unapproved students)
+  socket.on('audio_chunk', ({ roomId, audio }) => {
+    if (!isMongoConnected || !isSecurityIndexesVerified() || !revocationSyncHealthy) {
+      socket.emit('auth_error', { code: 'AUTH_VERIFICATION_UNAVAILABLE', message: 'Authorization unavailable.' });
+      socket.disconnect(true);
       return;
     }
-    socket.to(rId).emit('audio_chunk', { audio, senderId });
-  });
-
-  socket.on('pcm_audio', ({ roomId, pcm, sr, senderId, webrtcOwnerId }) => {
-    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+    const rId = roomId || socket.roomId || socket.data.streamSessionId;
+    const user = socket.data.user;
     const room = liveRooms[rId];
-    const sKey = normId(senderId || socket.user?.instituteId);
-    if (room && sKey && room.mutedStudents && room.mutedStudents[sKey]) {
+    if (!user || !room || socket.data.streamSessionId === 'DASHBOARD') return;
+    const sKey = user.instituteId;
+    if (user.role !== 'trainer' && (room.removedStudents?.[sKey] || !room.approvedStudents?.[sKey] || room.mutedStudents?.[sKey])) {
       return;
     }
-    if (pcm) {
-      socket.to(rId).emit('pcm_audio', webrtcOwnerId ? { pcm, sr, senderId, webrtcOwnerId } : { pcm, sr, senderId });
-    }
+    socket.to(rId).emit('audio_chunk', { audio, senderId: sKey });
   });
 
-  // Whiteboard drawing / shape event (synced to all students)
-  socket.on('whiteboard_action', ({ roomId, action }) => {
-    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+  socket.on('pcm_audio', ({ roomId, pcm, sr, webrtcOwnerId }) => {
+    if (!isMongoConnected || !isSecurityIndexesVerified() || !revocationSyncHealthy) {
+      socket.emit('auth_error', { code: 'AUTH_VERIFICATION_UNAVAILABLE', message: 'Authorization unavailable.' });
+      socket.disconnect(true);
+      return;
+    }
+    const rId = roomId || socket.roomId || socket.data.streamSessionId;
+    const user = socket.data.user;
+    const room = liveRooms[rId];
+    if (!user || !room || !pcm || socket.data.streamSessionId === 'DASHBOARD') return;
+    const sKey = user.instituteId;
+    if (user.role !== 'trainer' && (room.removedStudents?.[sKey] || !room.approvedStudents?.[sKey] || room.mutedStudents?.[sKey])) {
+      return;
+    }
+    socket.to(rId).emit('pcm_audio', webrtcOwnerId ? { pcm, sr, senderId: sKey, webrtcOwnerId } : { pcm, sr, senderId: sKey });
+  });
+
+  // Whiteboard drawing / shape event (Strict Trainer Owner)
+  socket.on('whiteboard_action', async ({ roomId, action }) => {
+    const rId = roomId || socket.roomId || socket.data.streamSessionId;
+    if (!(await verifySocketSensitiveOp(socket, rId, { requireTrainer: true }))) return;
     const room = getOrCreateLiveRoom(rId);
     if (action) {
       room.whiteboardActions.push(action);
@@ -3347,9 +4165,10 @@ io.on('connection', (socket) => {
     }
   });
 
-  // Whiteboard slide background image sync
-  socket.on('whiteboard_slide', ({ roomId, slide }) => {
-    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+  // Whiteboard slide background image sync (Strict Trainer Owner)
+  socket.on('whiteboard_slide', async ({ roomId, slide }) => {
+    const rId = roomId || socket.roomId || socket.data.streamSessionId;
+    if (!(await verifySocketSensitiveOp(socket, rId, { requireTrainer: true }))) return;
     const room = getOrCreateLiveRoom(rId);
     room.whiteboardSlide = slide || null;
     if (slide && room.mode !== 'whiteboard') {
@@ -3359,9 +4178,10 @@ io.on('connection', (socket) => {
     socket.to(rId).emit('whiteboard_slide', { slide: room.whiteboardSlide });
   });
 
-  // Whiteboard undo last stroke or action
-  socket.on('whiteboard_undo', ({ roomId, strokeId, count }) => {
-    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+  // Whiteboard undo last stroke or action (Strict Trainer Owner)
+  socket.on('whiteboard_undo', async ({ roomId, strokeId, count }) => {
+    const rId = roomId || socket.roomId || socket.data.streamSessionId;
+    if (!(await verifySocketSensitiveOp(socket, rId, { requireTrainer: true }))) return;
     const room = getOrCreateLiveRoom(rId);
     if (strokeId) {
       room.whiteboardActions = room.whiteboardActions.filter((a) => a.strokeId !== strokeId);
@@ -3374,9 +4194,10 @@ io.on('connection', (socket) => {
     socket.to(rId).emit('whiteboard_history', room.whiteboardActions);
   });
 
-  // Legacy line event support (both whiteboard_draw and whiteboard_draw_line)
-  const handleLegacyLine = ({ roomId, line, x0, y0, x1, y1, color, size }) => {
-    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+  // Legacy line event support (Strict Trainer Owner)
+  const handleLegacyLine = async ({ roomId, line, x0, y0, x1, y1, color, size } = {}) => {
+    const rId = roomId || socket.roomId || socket.data.streamSessionId;
+    if (!(await verifySocketSensitiveOp(socket, rId, { requireTrainer: true }))) return;
     const room = getOrCreateLiveRoom(rId);
     const action = line ? { tool: 'pen', ...line } : { tool: 'pen', x0, y0, x1, y1, color, size };
     room.whiteboardActions.push(action);
@@ -3389,9 +4210,10 @@ io.on('connection', (socket) => {
   socket.on('whiteboard_draw', handleLegacyLine);
   socket.on('whiteboard_draw_line', handleLegacyLine);
 
-  // Whiteboard clear (both whiteboard_clear and whiteboard_cleared)
-  const handleClearBoardEvent = ({ roomId } = {}) => {
-    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+  // Whiteboard clear (Strict Trainer Owner)
+  const handleClearBoardEvent = async ({ roomId } = {}) => {
+    const rId = roomId || socket.roomId || socket.data.streamSessionId;
+    if (!(await verifySocketSensitiveOp(socket, rId, { requireTrainer: true }))) return;
     const room = getOrCreateLiveRoom(rId);
     room.whiteboardActions = [];
     room.whiteboardSlide = null;
@@ -3400,43 +4222,50 @@ io.on('connection', (socket) => {
   socket.on('whiteboard_clear', handleClearBoardEvent);
   socket.on('whiteboard_cleared', handleClearBoardEvent);
 
-  // Whiteboard grid toggle (synced to all students)
-  socket.on('whiteboard_grid', ({ roomId, showGrid }) => {
-    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+  // Whiteboard grid toggle (Strict Trainer Owner)
+  socket.on('whiteboard_grid', async ({ roomId, showGrid }) => {
+    const rId = roomId || socket.roomId || socket.data.streamSessionId;
+    if (!(await verifySocketSensitiveOp(socket, rId, { requireTrainer: true }))) return;
     const room = getOrCreateLiveRoom(rId);
     room.showGrid = showGrid !== false;
     socket.to(rId).emit('whiteboard_grid', { showGrid: room.showGrid });
   });
 
-  // Live Emoji Reaction Broadcast (Trainer & Students see sender name + emoji)
-  socket.on('send_reaction', ({ id, roomId, emoji, senderName, senderRole, senderId }) => {
+  // Live Emoji Reaction Broadcast (Identity forced from JWT; approved students or trainer only)
+  socket.on('send_reaction', async ({ id, roomId, emoji }) => {
     if (!emoji) return;
-    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+    const rId = roomId || socket.roomId || socket.data.streamSessionId;
+    const user = socket.data.user;
+    if (!user || socket.data.streamSessionId === 'DASHBOARD') return;
+    if (!(await verifySocketSensitiveOp(socket, rId, { requireApprovedStudent: user.role !== 'trainer' }))) return;
     const payload = {
       id: id || `react-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       emoji,
-      senderName: senderName || (socket.user && socket.user.name) || 'Participant',
-      senderRole: senderRole || (socket.user && socket.user.role) || 'student',
-      senderId: senderId || (socket.user && socket.user.instituteId) || socket.id,
+      senderName: user.name || 'Participant',
+      senderRole: user.role,
+      senderId: user.instituteId,
       timestamp: Date.now(),
     };
     socket.to(rId).emit('reaction_received', payload);
   });
 
-  // Student hand raise toggle (broadcast to all trainers & room participants)
-  socket.on('student_hand_raise', (payload) => {
-    const { roomId, studentId, name, handRaised } = payload || {};
-    const rId = roomId || socket.roomId || 'SES-LIVE-101';
-    const sName = name || (socket.user && socket.user.name) || 'Student';
-    const sId = studentId || (socket.user && socket.user.instituteId) || 'student';
+  // Student hand raise toggle (Identity forced from JWT; approved student or trainer)
+  socket.on('student_hand_raise', async (payload = {}) => {
+    const { roomId, handRaised } = payload || {};
+    const rId = roomId || socket.roomId || socket.data.streamSessionId;
+    const user = socket.data.user;
+    if (!user || socket.data.streamSessionId === 'DASHBOARD') return;
+    if (!(await verifySocketSensitiveOp(socket, rId, { requireApprovedStudent: user.role !== 'trainer' }))) return;
+    const sName = user.name || 'Student';
+    const sId = user.instituteId;
     console.log(`✋ [Hand Raise Query] ${sName} (${sId}) -> handRaised: ${handRaised} in room ${rId}`);
     updateAndBroadcastHandRaise(rId, sId, sName, !!handRaised);
   });
 
-  // End live broadcast by trainer — keeps scheduled classes in timetable ('upcoming') so they NEVER auto-delete,
-  // while properly removing all connected students and resetting join approvals for the next session!
+  // End live broadcast by trainer (Strict Trainer Owner)
   socket.on('end_class', async ({ roomId }) => {
-    const rId = roomId || socket.roomId || 'SES-LIVE-101';
+    const rId = roomId || socket.roomId || socket.data.streamSessionId;
+    if (!(await verifySocketSensitiveOp(socket, rId, { requireTrainer: true }))) return;
     resetLiveRoomOnEnd(rId);
     try {
       if (isMongoConnected) {
@@ -3454,7 +4283,7 @@ io.on('connection', (socket) => {
         });
       }
       const { liveSession, upcomingSessions } = await getActiveSessionsPayload();
-      io.emit('sessions_updated', {
+      io.to('authenticated_users').emit('sessions_updated', {
         liveSession,
         upcomingSessions,
       });
@@ -3463,10 +4292,10 @@ io.on('connection', (socket) => {
     }
   });
 
-  // Leave live class by student or trainer
-  socket.on('leave_class', ({ roomId, user }) => {
-    const rId = roomId || socket.roomId || 'SES-LIVE-101';
-    const usr = user || socket.user;
+  // Leave live class by student or trainer (identity forced from verified JWT)
+  socket.on('leave_class', ({ roomId } = {}) => {
+    const rId = socket.roomId || roomId || socket.data.streamSessionId;
+    const usr = socket.data.user;
     if (rId && liveRooms[rId] && usr) {
       const room = liveRooms[rId];
       const wasPresent = (room.participants || []).some((p) => p.instituteId === usr.instituteId);
@@ -3521,45 +4350,67 @@ io.on('connection', (socket) => {
   });
 });
 
-// Dedicated /voice namespace handler (runs on its own WebSocket transport when client connects with forceNew: true)
+// Dedicated /voice namespace handler (Authenticated via socket_stream token)
 voiceNs.on('connection', (vSocket) => {
-  vSocket.on('join_voice', ({ roomId, instituteId, role } = {}) => {
-    const rId = roomId || 'SES-LIVE-101';
-    const nextPeerKey = normId(instituteId);
+  const authUser = vSocket.data.user;
+  const connId = vSocket.data.connectionId;
+  const streamSessionId = vSocket.data.streamSessionId;
+
+  const hbTimer = setInterval(async () => {
+    const ok = await renewStreamSlot({
+      participantId: authUser.instituteId,
+      sessionId: streamSessionId,
+      channel: 'socket_voice',
+      connectionId: connId,
+      isMongoConnected,
+    });
+    if (!ok) {
+      clearInterval(hbTimer);
+      try { vSocket.disconnect(true); } catch (_) {}
+    }
+  }, 15000);
+
+  vSocket.on('join_voice', ({ roomId } = {}) => {
+    const rId = String(roomId || streamSessionId || '').trim();
+    if (!rId || normId(rId) !== normId(streamSessionId)) return;
+    const nextPeerKey = authUser.instituteId;
     if (vSocket.roomId && vSocket.peerKey) {
       markVoiceUserActive(vSocket.roomId, vSocket.peerKey, -1);
     }
     vSocket.join(rId);
     vSocket.roomId = rId;
-    vSocket.instituteId = instituteId || '';
+    vSocket.instituteId = nextPeerKey;
     vSocket.peerKey = nextPeerKey;
-    if (nextPeerKey) {
-      markVoiceUserActive(rId, nextPeerKey, 1);
-    }
-    const isTrainerVoice =
-      (role && String(role).toLowerCase() === 'trainer') ||
-      (instituteId && String(instituteId).toUpperCase().startsWith('RW-TRN'));
-    if (!isTrainerVoice) {
+    markVoiceUserActive(rId, nextPeerKey, 1);
+    if (authUser.role !== 'trainer') {
       vSocket.join(`${rId}_students`);
     }
   });
 
   vSocket.on('disconnect', () => {
+    clearInterval(hbTimer);
     if (vSocket.roomId && vSocket.peerKey) {
       markVoiceUserActive(vSocket.roomId, vSocket.peerKey, -1);
       vSocket.peerKey = '';
     }
+    releaseStreamSlot({
+      participantId: authUser.instituteId,
+      sessionId: streamSessionId,
+      channel: 'socket_voice',
+      connectionId: connId,
+      isMongoConnected,
+    });
   });
 
-  vSocket.on('pcm_audio', ({ roomId, pcm, sr, senderId, webrtcOwnerId } = {}) => {
-    const rId = roomId || vSocket.roomId || 'SES-LIVE-101';
+  vSocket.on('pcm_audio', ({ roomId, pcm, sr, webrtcOwnerId } = {}) => {
+    const rId = roomId || vSocket.roomId || streamSessionId;
     const room = liveRooms[rId];
-    const sKey = normId(senderId || vSocket.instituteId);
-    if (room && sKey && room.mutedStudents && room.mutedStudents[sKey]) {
+    const sKey = authUser.instituteId;
+    if (authUser.role !== 'trainer' && (!room || room.removedStudents?.[sKey] || !room.approvedStudents?.[sKey] || room.mutedStudents?.[sKey])) {
       return;
     }
     if (pcm) {
-      const payload = webrtcOwnerId ? { pcm, sr, senderId, webrtcOwnerId } : { pcm, sr, senderId };
+      const payload = webrtcOwnerId ? { pcm, sr, senderId: sKey, webrtcOwnerId } : { pcm, sr, senderId: sKey };
       vSocket.to(rId).emit('pcm_audio', payload);
       const mainRoomSids = io.sockets?.adapter?.rooms?.get(rId);
       if (mainRoomSids && mainRoomSids.size > 0) {
@@ -3576,15 +4427,15 @@ voiceNs.on('connection', (vSocket) => {
     }
   });
 
-  vSocket.on('audio_chunk', ({ roomId, audio, senderId } = {}) => {
-    const rId = roomId || vSocket.roomId || 'SES-LIVE-101';
+  vSocket.on('audio_chunk', ({ roomId, audio } = {}) => {
+    const rId = roomId || vSocket.roomId || streamSessionId;
     const room = liveRooms[rId];
-    const sKey = normId(senderId || vSocket.instituteId);
-    if (room && sKey && room.mutedStudents && room.mutedStudents[sKey]) {
+    const sKey = authUser.instituteId;
+    if (authUser.role !== 'trainer' && (!room || room.removedStudents?.[sKey] || !room.approvedStudents?.[sKey] || room.mutedStudents?.[sKey])) {
       return;
     }
     if (audio) {
-      const payload = { audio, senderId };
+      const payload = { audio, senderId: sKey };
       vSocket.to(rId).emit('audio_chunk', payload);
       const mainRoomSids = io.sockets?.adapter?.rooms?.get(rId);
       if (mainRoomSids && mainRoomSids.size > 0) {
@@ -3616,7 +4467,7 @@ function getLocalIp() {
   return '192.168.31.224';
 }
 
-const PORT = process.env.PORT || 5001;
+const PORT = Number(process.env.PORT_OVERRIDE || process.env.PORT || 5001);
 const HTTPS_PORT = process.env.HTTPS_PORT || 5443;
 const certKeyPath = path.join(__dirname, 'certs', 'server.key');
 const certCrtPath = path.join(__dirname, 'certs', 'server.crt');
@@ -3687,11 +4538,18 @@ function decodeImaAdpcmToPcm(adpcmBuf) {
   return pcm;
 }
 
+function rejectUpgradeHttp(socket, statusLine, bodyText) {
+  try {
+    socket.write(`${statusLine}\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n${bodyText}`);
+  } catch (_) {}
+  try { socket.destroy(); } catch (_) {}
+}
+
 function attachNativeStreamUpgrade(targetServer) {
   if (!targetServer || targetServer.__rzNativeStreamAttached) return;
   targetServer.__rzNativeStreamAttached = true;
 
-  targetServer.on('upgrade', (req, socket, head) => {
+  targetServer.on('upgrade', async (req, socket, head) => {
     const rawUrl = String(req.url || '');
     if (!rawUrl.startsWith('/native-stream')) return;
 
@@ -3701,12 +4559,90 @@ function attachNativeStreamUpgrade(targetServer) {
       return;
     }
 
+    if (!isMongoConnected || !isSecurityIndexesVerified() || !revocationSyncHealthy) {
+      rejectUpgradeHttp(socket, 'HTTP/1.1 503 Service Unavailable', 'Authorization verification unavailable');
+      return;
+    }
+
+    // Require Authorization: Bearer <native_stream> header (never accept token in URL query string)
+    const authHeader = String(req.headers['authorization'] || '');
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!bearerToken) {
+      rejectUpgradeHttp(socket, 'HTTP/1.1 401 Unauthorized', 'Authorization header required');
+      return;
+    }
+
+    let decoded;
+    try {
+      decoded = verifyJwtStrict(bearerToken, 'native_stream');
+      await assertNotRevoked(decoded, isMongoConnected);
+    } catch (err) {
+      if (err && err.code === 'AUTH_VERIFICATION_UNAVAILABLE') {
+        rejectUpgradeHttp(socket, 'HTTP/1.1 503 Service Unavailable', 'Authorization verification unavailable');
+      } else {
+        rejectUpgradeHttp(socket, 'HTTP/1.1 401 Unauthorized', 'Invalid, expired, or revoked stream token');
+      }
+      return;
+    }
+
+    let channelParam = 'screen';
+    let queryRoomId = '';
+    try {
+      const parsed = new URL(rawUrl, 'http://localhost');
+      channelParam = String(parsed.searchParams.get('channel') || 'screen').trim().toLowerCase();
+      queryRoomId = String(parsed.searchParams.get('roomId') || '').trim();
+    } catch (e) {}
+
+    if (!['screen', 'audio'].includes(channelParam)) {
+      rejectUpgradeHttp(socket, 'HTTP/1.1 400 Bad Request', 'Invalid native stream channel');
+      return;
+    }
+
+    const sessionId = String(decoded.sessionId || '').trim();
+    if (!sessionId || (queryRoomId && normId(queryRoomId) !== normId(sessionId))) {
+      rejectUpgradeHttp(socket, 'HTTP/1.1 403 Forbidden', 'Token sessionId mismatch');
+      return;
+    }
+
+    const participantId = normId(decoded.instituteId);
+    const userId = String(decoded.id || decoded.sub || participantId);
+    const presenterName = String(decoded.name || 'Trainer');
+    const presenterRole = String(decoded.role || 'student').toLowerCase();
+    if (presenterRole !== 'trainer') {
+      rejectUpgradeHttp(socket, 'HTTP/1.1 403 Forbidden', 'Trainer role required');
+      return;
+    }
+
+    const ownerCheck = await assertStrictTrainerSessionOwner(sessionId, { instituteId: participantId, role: presenterRole });
+    if (!ownerCheck.ok) {
+      const statusLine = ownerCheck.status === 503 ? 'HTTP/1.1 503 Service Unavailable' : 'HTTP/1.1 403 Forbidden';
+      rejectUpgradeHttp(socket, statusLine, ownerCheck.message || 'Forbidden');
+      return;
+    }
+
+    const nativeChannel = channelParam === 'audio' ? 'native_audio' : 'native_screen';
+    const connectionId = crypto.randomUUID();
+    const slotRes = await reserveStreamSlot({
+      connectionId,
+      userId,
+      participantId,
+      sessionId,
+      channel: nativeChannel,
+      isMongoConnected,
+    });
+    if (!slotRes.ok) {
+      const statusLine = slotRes.status === 503 ? 'HTTP/1.1 503 Service Unavailable' : 'HTTP/1.1 429 Too Many Requests';
+      rejectUpgradeHttp(socket, statusLine, slotRes.code || 'Connection limit exceeded');
+      return;
+    }
+
     const acceptKey = crypto
       .createHash('sha1')
       .update(`${wsKey}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
       .digest('base64');
 
     socket.setNoDelay(true);
+    socket.setTimeout(90000);
     socket.write(
       'HTTP/1.1 101 Switching Protocols\r\n' +
         'Upgrade: websocket\r\n' +
@@ -3716,17 +4652,52 @@ function attachNativeStreamUpgrade(targetServer) {
         '\r\n'
     );
 
-    let roomId = 'SES-LIVE-101';
-    let presenterId = '';
-    let presenterName = '';
-    let presenterRole = 'trainer';
-    try {
-      const parsed = new URL(rawUrl, 'http://localhost');
-      roomId = parsed.searchParams.get('roomId') || roomId;
-      presenterId = parsed.searchParams.get('presenterId') || '';
-      presenterName = parsed.searchParams.get('presenterName') || '';
-      presenterRole = parsed.searchParams.get('presenterRole') || 'trainer';
-    } catch (e) {}
+    const roomId = sessionId;
+    const presenterId = participantId;
+    activeNativeStreams.set(connectionId, {
+      socket,
+      userId,
+      participantId,
+      sessionId: normId(sessionId),
+      channel: nativeChannel,
+      connectedAt: Date.now(),
+    });
+
+    let cleanedUp = false;
+    const hbTimer = setInterval(async () => {
+      const ok = await renewStreamSlot({
+        participantId,
+        sessionId,
+        channel: nativeChannel,
+        connectionId,
+        isMongoConnected,
+      });
+      if (!ok) {
+        cleanupNativeStream();
+        try { socket.destroy(); } catch (_) {}
+      }
+    }, 15000);
+
+    const cleanupNativeStream = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      clearInterval(hbTimer);
+      activeNativeStreams.delete(connectionId);
+      releaseStreamSlot({
+        participantId,
+        sessionId,
+        channel: nativeChannel,
+        connectionId,
+        isMongoConnected,
+      });
+    };
+
+    socket.on('close', cleanupNativeStream);
+    socket.on('end', cleanupNativeStream);
+    socket.on('timeout', () => {
+      cleanupNativeStream();
+      try { socket.destroy(); } catch (_) {}
+    });
 
     let recvBuf = head && head.length > 0 ? Buffer.from(head) : Buffer.alloc(0);
     let fragChunks = [];
@@ -3836,7 +4807,9 @@ function attachNativeStreamUpgrade(targetServer) {
       recvBuf = recvBuf.length === 0 ? chunk : Buffer.concat([recvBuf, chunk]);
       parseBufferedFrames();
     });
-    socket.on('error', () => {});
+    socket.on('error', () => {
+      cleanupNativeStream();
+    });
     if (recvBuf.length > 0) parseBufferedFrames();
   });
 }
