@@ -100,6 +100,19 @@ function connectSocket(baseUrl, token) {
   });
 }
 
+function connectVoiceSocket(baseUrl, token) {
+  return new Promise((resolve, reject) => {
+    const s = ioClient(`${baseUrl}/voice`, {
+      transports: ['websocket'],
+      auth: { token },
+      reconnection: false,
+      timeout: 5000,
+    });
+    s.on('connect', () => resolve(s));
+    s.on('connect_error', (err) => reject(err));
+  });
+}
+
 function rawWsUpgradePort(port, pathWithQuery) {
   return new Promise((resolve, reject) => {
     const sock = net.createConnection({ host: '127.0.0.1', port }, () => {
@@ -135,18 +148,31 @@ async function run() {
   await Session.deleteMany({ sessionId: /^SES-TEST-/ });
   await RoomRevocation.deleteMany({ sessionId: /^SES-TEST-/ });
   await ActiveStreamConnection.deleteMany({ sessionId: /^SES-TEST-/ });
-  await Session.create({
-    sessionId: SESSION_ID,
-    title: 'Group A Test Class',
-    trainerId: 'TEST-TRN-1',
-    trainerName: 'Test Trainer 1',
-    timeSlot: 'Today • 04:00 PM',
-  });
+  await Session.create([
+    {
+      sessionId: SESSION_ID,
+      title: 'Group A Test Class',
+      trainerId: 'TEST-TRN-1',
+      trainerName: 'Test Trainer 1',
+      timeSlot: 'Today • 04:00 PM',
+    },
+    {
+      sessionId: 'SES-TEST-GROUPA-2',
+      title: 'Group A Test Class 2',
+      trainerId: 'TEST-TRN-2',
+      trainerName: 'Test Trainer 2',
+      timeSlot: 'Today • 05:00 PM',
+    },
+  ]);
   await authBundle.ExternalTecher.deleteMany({ techer_ID: /^TEST-TRN-/ });
-  await authBundle.ExternalTecher.create({ techer_ID: 'TEST-TRN-1', techer_name: 'Test Trainer 1', password: hash, is_active: true });
+  await authBundle.ExternalTecher.create([
+    { techer_ID: 'TEST-TRN-1', techer_name: 'Test Trainer 1', password: hash, is_active: true },
+    { techer_ID: 'TEST-TRN-2', techer_name: 'Test Trainer 2', password: hash, is_active: true },
+  ]);
   await authBundle.ExternalStudent.deleteMany({ student_ID: /^TEST-STU-/ });
   await authBundle.ExternalStudent.create([
     { student_ID: 'TEST-STU-ONLINE', student_name: 'Online Test Student', student_password: hash, phone: '9000000001' },
+    { student_ID: 'TEST-STU-UNAPPROVED', student_name: 'Unapproved Test Student', student_password: hash, phone: '9000000003' },
     { student_ID: 'TEST-STU-OFFLINE', student_name: 'Offline Test Student', student_password: hash, phone: '9000000002' },
   ]);
   await authBundle.ExternalBatch.deleteMany({ batch_id: /^BAT-TEST-/ });
@@ -155,7 +181,10 @@ async function run() {
     batch_name: 'Test Online Batch',
     mode: 'Online',
     status: 'Active',
-    students: [{ student_id: 'TEST-STU-ONLINE', status: 'Active' }],
+    students: [
+      { student_id: 'TEST-STU-ONLINE', status: 'Active' },
+      { student_id: 'TEST-STU-UNAPPROVED', status: 'Active' },
+    ],
   });
 
   const commonEnv = {
@@ -180,10 +209,12 @@ async function run() {
 
   try {
     await Promise.all([waitForHealth(URL_A), waitForHealth(URL_B), waitForHealth(URL_OUTAGE, false)]);
-    console.log('✅ PASS: Multi-worker startup (:5071 & :5072) + Outage worker (:5073) ready');
+    console.log('✅ PASS: Multi-worker startup (:5082 & :5083) + Outage worker (:5084) ready');
 
     const { token: trToken } = signAccessToken({ id: 'trn-1', instituteId: 'TEST-TRN-1', role: 'trainer', name: 'Test Trainer 1' });
+    const { token: tr2Token } = signAccessToken({ id: 'trn-2', instituteId: 'TEST-TRN-2', role: 'trainer', name: 'Test Trainer 2' });
     const { token: stuToken } = signAccessToken({ id: 'stu-on', instituteId: 'TEST-STU-ONLINE', role: 'student', name: 'Online Test Student' });
+    const { token: unappToken } = signAccessToken({ id: 'stu-unapp', instituteId: 'TEST-STU-UNAPPROVED', role: 'student', name: 'Unapproved Test Student' });
     const { token: offToken } = signAccessToken({ id: 'stu-off', instituteId: 'TEST-STU-OFFLINE', role: 'student', name: 'Offline Test Student' });
 
     // Offline eligibility denial
@@ -345,12 +376,269 @@ async function run() {
     // Case 32D: Change Stream error / invalid resume token triggers full reconciliation & recovers
     const csErrRes = await (await fetch(`${URL_A}/api/__test/sync-fault`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'simulate_changestream_error' }) })).json();
     assert.strictEqual(csErrRes.triggered, true);
-    await new Promise((r) => setTimeout(r, 400));
-    assert.strictEqual((await getStreamToken(URL_A, trToken, SESSION_ID)).status, 200);
+    let csRecoveredStatus = 503;
+    for (let i = 0; i < 15; i++) {
+      await new Promise((r) => setTimeout(r, 250));
+      csRecoveredStatus = (await getStreamToken(URL_A, trToken, SESSION_ID)).status;
+      if (csRecoveredStatus === 200) break;
+    }
+    assert.strictEqual(csRecoveredStatus, 200);
     console.log('✅ PASS (Case 32): Outage 503, Mongo-down existing socket disconnect, unverified-index 503/disconnect, & Change Stream error recovery');
 
-    // Abuse disconnect check
-    const stuSock2 = await connectSocket(URL_A, postRaceTok.data.streamToken);
+    // Case 32E: Recovery-state ordering — MongoDB reconnect alone does NOT restore health;
+    // reconcileRoomRevocationsFromDb() cannot restore health while securityIndexesVerified === false.
+    const trSockRec = await connectSocket(URL_A, (await getStreamToken(URL_A, trToken, SESSION_ID)).data.streamToken);
+    const reconnectedState = await (await fetch(`${URL_A}/api/__test/sync-fault`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'simulate_mongo_reconnect' }),
+    })).json();
+    assert.strictEqual(reconnectedState.securityIndexesVerified, false);
+    assert.strictEqual(reconnectedState.revocationSyncHealthy, false);
+    const healthAfterReconn = await (await fetch(`${URL_A}/api/health`)).json();
+    assert.strictEqual(healthAfterReconn.securityIndexesVerified, false);
+    assert.strictEqual(healthAfterReconn.revocationSyncHealthy, false);
+    assert.strictEqual((await getStreamToken(URL_A, trToken, SESSION_ID)).status, 503);
+    assert((await rawWsUpgradePort(PORT_A, `/native-stream?channel=screen&roomId=${SESSION_ID}`)).includes('503'));
+    // Attempt reconciliation WITHOUT indexes verified -> must remain unhealthy (revocationSyncHealthy=false)
+    const recWithoutIdx = await (await fetch(`${URL_A}/api/__test/sync-fault`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'recover_sync' }),
+    })).json();
+    assert.strictEqual(recWithoutIdx.success, false);
+    assert.strictEqual(recWithoutIdx.revocationSyncHealthy, false);
+    // Existing socket still fails closed during incomplete recovery
+    const reconnDisc = await new Promise((resolve) => {
+      let gotCode = false;
+      trSockRec.on('auth_error', (p) => { if (p?.code === 'AUTH_VERIFICATION_UNAVAILABLE') gotCode = true; });
+      trSockRec.once('disconnect', () => resolve(gotCode));
+      trSockRec.emit('whiteboard_slide', { roomId: SESSION_ID, slide: 'reconn-incomplete' });
+      setTimeout(() => resolve(false), 3000);
+    });
+    assert.strictEqual(reconnDisc, true);
+    // Now verify indexes FIRST, then reconcile -> health becomes true
+    await fetch(`${URL_A}/api/__test/sync-fault`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'recover_indexes' }) });
+    const recWithIdx = await (await fetch(`${URL_A}/api/__test/sync-fault`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'recover_sync' }) })).json();
+    assert.strictEqual(recWithIdx.success, true);
+    assert.strictEqual(recWithIdx.revocationSyncHealthy, true);
+    assert.strictEqual((await getStreamToken(URL_A, trToken, SESSION_ID)).status, 200);
+    console.log('✅ PASS (Recovery Ordering): Reconnect alone stays fail-closed; indexes + reconciliation required before healthy');
+
+    // Focused Runtime Tests B1–B8 for high-risk Socket.IO / and /voice handlers
+    await ActiveStreamConnection.deleteMany({ sessionId: /^SES-TEST-/ });
+    await fetch(`${URL_A}/api/sessions/${SESSION_ID}/respond-join`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${trToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ studentId: 'TEST-STU-ONLINE', approved: true }),
+    });
+    const trHighTok = (await getStreamToken(URL_A, trToken, SESSION_ID)).data.streamToken;
+    const stuHighTok = (await getStreamToken(URL_A, stuToken, SESSION_ID)).data.streamToken;
+    const unappTok = (await getStreamToken(URL_A, unappToken, SESSION_ID)).data.streamToken;
+    assert(trHighTok && stuHighTok && unappTok, 'Stream tokens must be issued');
+    const trHighSock = await connectSocket(URL_A, trHighTok);
+    const stuHighSock = await connectSocket(URL_A, stuHighTok);
+    const unappSock = await connectSocket(URL_A, unappTok);
+    trHighSock.emit('join_class', { roomId: SESSION_ID });
+    stuHighSock.emit('join_class', { roomId: SESSION_ID });
+    unappSock.emit('join_class', { roomId: SESSION_ID });
+    await new Promise((r) => setTimeout(r, 300));
+
+    // B1: Forged student identity ignored on student_login, request_join, cancel_join_request, send_reaction, student_hand_raise
+    const reactionPromise = new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(null), 3000);
+      trHighSock.once('reaction_received', (p) => { clearTimeout(timer); resolve(p); });
+    });
+    const handPromise = new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(null), 3000);
+      trHighSock.once('raised_hands_updated', (list) => { clearTimeout(timer); resolve(list); });
+    });
+    stuHighSock.emit('send_reaction', { roomId: SESSION_ID, emoji: '🔥', senderId: 'FORGED-STU', senderName: 'Evil' });
+    stuHighSock.emit('student_hand_raise', { roomId: SESSION_ID, handRaised: true, studentId: 'FORGED-STU', studentName: 'Evil' });
+    const reactionSeen = await reactionPromise;
+    const handSeen = await handPromise;
+    assert.strictEqual(reactionSeen?.senderId, 'TEST-STU-ONLINE');
+    assert(Array.isArray(handSeen) && handSeen.some((h) => h.studentId === 'TEST-STU-ONLINE') && !handSeen.some((h) => h.studentId === 'FORGED-STU'));
+
+    const pendingReqPromise = new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(null), 3000);
+      const handler = (list) => {
+        if (Array.isArray(list) && list.some((r) => r.instituteId === 'TEST-STU-UNAPPROVED')) {
+          clearTimeout(timer);
+          stuHighSock.off('join_requests_updated', handler);
+          resolve(list);
+        }
+      };
+      stuHighSock.on('join_requests_updated', handler);
+    });
+    unappSock.emit('request_join', { roomId: SESSION_ID, studentId: 'FORGED-STU', student: { instituteId: 'FORGED-STU', name: 'Evil' } });
+    const pendingAfterReq = await pendingReqPromise;
+    assert(Array.isArray(pendingAfterReq) && pendingAfterReq.some((r) => r.instituteId === 'TEST-STU-UNAPPROVED') && !pendingAfterReq.some((r) => r.instituteId === 'FORGED-STU'));
+
+    const pendingCancelPromise = new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(null), 3000);
+      const handler = (list) => {
+        if (Array.isArray(list) && !list.some((r) => r.instituteId === 'TEST-STU-UNAPPROVED')) {
+          clearTimeout(timer);
+          stuHighSock.off('join_requests_updated', handler);
+          resolve(list);
+        }
+      };
+      stuHighSock.on('join_requests_updated', handler);
+    });
+    unappSock.emit('cancel_join_request', { roomId: SESSION_ID, studentId: 'TEST-STU-ONLINE' });
+    const pendingAfterCancel = await pendingCancelPromise;
+    assert(Array.isArray(pendingAfterCancel) && !pendingAfterCancel.some((r) => r.instituteId === 'TEST-STU-UNAPPROVED'));
+
+    const trReqDenied = await new Promise((resolve) => {
+      trHighSock.once('permission_denied', (p) => resolve(p));
+      trHighSock.emit('student_login', { sessionId: SESSION_ID });
+    });
+    assert.strictEqual(trReqDenied.code, 'FORBIDDEN_ROLE');
+
+    // B2: Cross-session join / waiting attempt rejected
+    const crossJoinErr = await new Promise((resolve) => {
+      stuHighSock.once('join_error', (p) => resolve(p));
+      stuHighSock.emit('join_class', { roomId: 'SES-TEST-GROUPA-2' });
+    });
+    assert.strictEqual(crossJoinErr.code, 'FORBIDDEN_SESSION');
+    const crossWaitErr = await new Promise((resolve) => {
+      stuHighSock.once('join_rejected', (p) => resolve(p));
+      stuHighSock.emit('request_join', { roomId: 'SES-TEST-GROUPA-2' });
+    });
+    assert.strictEqual(crossWaitErr.code, 'FORBIDDEN_SESSION');
+
+    // B3: Unapproved student camera publishing rejected
+    let unappVideoRelayed = false;
+    trHighSock.on('video_frame', (p) => { if (p.senderId === 'TEST-STU-UNAPPROVED') unappVideoRelayed = true; });
+    const unappCamDenied = await new Promise((resolve) => {
+      unappSock.once('permission_denied', (p) => resolve(p));
+      unappSock.emit('video_frame', { roomId: SESSION_ID, frame: 'data:image/jpeg;base64,/9j/4AAQ' });
+    });
+    assert.strictEqual(unappCamDenied.code, 'APPROVAL_REQUIRED');
+    assert.strictEqual(unappVideoRelayed, false);
+
+    // B4: /voice join, pcm_audio, audio_chunk, mute drop & disconnect cleanup
+    await fetch(`${URL_A}/api/sessions/${SESSION_ID}/unmute-student`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${trToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ studentId: 'TEST-STU-ONLINE' }),
+    });
+    const trVoiceSock = await connectVoiceSocket(URL_A, trHighTok);
+    const stuVoiceSock = await connectVoiceSocket(URL_A, stuHighTok);
+    trVoiceSock.emit('join_voice', { roomId: SESSION_ID });
+    stuVoiceSock.emit('join_voice', { roomId: SESSION_ID });
+    await new Promise((r) => setTimeout(r, 250));
+    let voicePcmSender = null;
+    let voiceChunkSender = null;
+    trVoiceSock.once('pcm_audio', (p) => { voicePcmSender = p?.senderId; });
+    trVoiceSock.once('audio_chunk', (p) => { voiceChunkSender = p?.senderId; });
+    stuVoiceSock.emit('pcm_audio', { roomId: SESSION_ID, pcm: Buffer.alloc(32), sr: 16000 });
+    stuVoiceSock.emit('audio_chunk', { roomId: SESSION_ID, audio: 'chunk1' });
+    await new Promise((r) => setTimeout(r, 250));
+    assert.strictEqual(voicePcmSender, 'TEST-STU-ONLINE');
+    assert.strictEqual(voiceChunkSender, 'TEST-STU-ONLINE');
+
+    // Mute drops /voice pcm_audio & audio_chunk
+    await fetch(`${URL_A}/api/sessions/${SESSION_ID}/mute-student`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${trToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ studentId: 'TEST-STU-ONLINE' }),
+    });
+    let mutedVoiceRelayed = false;
+    trVoiceSock.on('pcm_audio', () => { mutedVoiceRelayed = true; });
+    trVoiceSock.on('audio_chunk', () => { mutedVoiceRelayed = true; });
+    stuVoiceSock.emit('pcm_audio', { roomId: SESSION_ID, pcm: Buffer.alloc(32), sr: 16000 });
+    stuVoiceSock.emit('audio_chunk', { roomId: SESSION_ID, audio: 'chunk2' });
+    await new Promise((r) => setTimeout(r, 250));
+    assert.strictEqual(mutedVoiceRelayed, false);
+
+    stuVoiceSock.disconnect();
+    trVoiceSock.disconnect();
+    await new Promise((r) => setTimeout(r, 250));
+    const remainingVoiceSlots = await ActiveStreamConnection.countDocuments({ sessionId: SESSION_ID, channel: 'socket_voice' });
+    assert.strictEqual(remainingVoiceSlots, 0);
+
+    // B5: Student invoking trainer moderation & whiteboard actions rejected without broadcast
+    let modLeak = false;
+    trHighSock.on('whiteboard_action', () => { modLeak = true; });
+    trHighSock.on('whiteboard_history', () => { modLeak = true; });
+    trHighSock.on('whiteboard_grid', () => { modLeak = true; });
+    for (const [sockRef, ev, pl] of [
+      [stuHighSock, 'trainer_mute_student', { roomId: SESSION_ID, studentId: 'TEST-STU-UNAPPROVED' }],
+      [stuHighSock, 'trainer_remove_student', { roomId: SESSION_ID, studentId: 'TEST-STU-UNAPPROVED' }],
+      [stuHighSock, 'whiteboard_draw', { roomId: SESSION_ID, x0: 0, y0: 0, x1: 1, y1: 1 }],
+      [stuHighSock, 'whiteboard_undo', { roomId: SESSION_ID, count: 1 }],
+      [unappSock, 'whiteboard_grid', { roomId: SESSION_ID, showGrid: false }],
+    ]) {
+      const denied = await new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(null), 3000);
+        sockRef.once('permission_denied', (p) => { clearTimeout(timer); resolve(p); });
+        sockRef.emit(ev, pl);
+      });
+      assert.strictEqual(denied?.code, 'FORBIDDEN_ROLE');
+    }
+    assert.strictEqual(modLeak, false);
+
+    // B6: Strict session owner permitted trainer operations vs non-owner trainer rejected
+    let ownerWbSlide = false;
+    let ownerWbAction = false;
+    let ownerWbCleared = false;
+    stuHighSock.once('whiteboard_slide', () => { ownerWbSlide = true; });
+    stuHighSock.once('whiteboard_action', () => { ownerWbAction = true; });
+    stuHighSock.once('whiteboard_cleared', () => { ownerWbCleared = true; });
+    trHighSock.emit('whiteboard_slide', { roomId: SESSION_ID, slide: 'slide-1' });
+    trHighSock.emit('whiteboard_draw', { roomId: SESSION_ID, x0: 1, y0: 1, x1: 5, y1: 5 });
+    trHighSock.emit('whiteboard_clear', { roomId: SESSION_ID });
+    await new Promise((r) => setTimeout(r, 250));
+    assert.strictEqual(ownerWbSlide, true);
+    assert.strictEqual(ownerWbAction, true);
+    assert.strictEqual(ownerWbCleared, true);
+
+    const tr2TokRes = await getStreamToken(URL_A, tr2Token, SESSION_ID);
+    assert.strictEqual(tr2TokRes.status, 403);
+    assert.strictEqual(tr2TokRes.data.code, 'FORBIDDEN_SESSION_OWNER');
+
+    // B7: Removed student cannot continue media publishing
+    const stuRemovedDisc = new Promise((resolve) => { stuHighSock.once('disconnect', () => resolve(true)); setTimeout(() => resolve(false), 3000); });
+    await fetch(`${URL_A}/api/sessions/${SESSION_ID}/remove-student`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${trToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ studentId: 'TEST-STU-ONLINE' }),
+    });
+    assert.strictEqual(await stuRemovedDisc, true);
+    let postRemoveMedia = false;
+    trHighSock.on('video_frame', (p) => { if (p.senderId === 'TEST-STU-ONLINE') postRemoveMedia = true; });
+    stuHighSock.emit('video_frame', { roomId: SESSION_ID, frame: 'data:image/jpeg;base64,/9j/4AAQ' });
+    await new Promise((r) => setTimeout(r, 200));
+    assert.strictEqual(postRemoveMedia, false);
+
+    // B8: DASHBOARD socket cannot publish media or moderate live classroom
+    const dashTrTok = (await getStreamToken(URL_A, trToken, 'DASHBOARD')).data.streamToken;
+    const dashTrSock = await connectSocket(URL_A, dashTrTok);
+    let dashMediaLeaked = false;
+    trHighSock.on('video_frame', () => { dashMediaLeaked = true; });
+    trHighSock.on('media_state', () => { dashMediaLeaked = true; });
+    dashTrSock.emit('video_frame', { roomId: SESSION_ID, frame: 'data:image/jpeg;base64,/9j/4AAQ' });
+    dashTrSock.emit('media_state', { roomId: SESSION_ID, isMicOn: true, isCameraOn: true });
+    const dashModDenied = await new Promise((resolve) => {
+      dashTrSock.once('permission_denied', (p) => resolve(p));
+      dashTrSock.emit('whiteboard_clear', { roomId: SESSION_ID });
+    });
+    assert.strictEqual(dashModDenied.code, 'FORBIDDEN_DASHBOARD_SCOPE');
+    assert.strictEqual(dashMediaLeaked, false);
+    dashTrSock.disconnect();
+    unappSock.disconnect();
+    trHighSock.disconnect();
+    console.log('✅ PASS (Focused B1–B8): Identity spoofing, cross-session, unapproved cam, /voice, moderation, owner vs non-owner, removal & DASHBOARD verified');
+
+    // Abuse disconnect check (use unapproved student or re-approved student)
+    await fetch(`${URL_A}/api/sessions/${SESSION_ID}/respond-join`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${trToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ studentId: 'TEST-STU-ONLINE', approved: true }),
+    });
+    const stuSock2 = await connectSocket(URL_A, (await getStreamToken(URL_A, stuToken, SESSION_ID)).data.streamToken);
     stuSock2.emit('join_class', { roomId: SESSION_ID });
     await new Promise((r) => setTimeout(r, 200));
     const abuseDisc = await new Promise((resolve) => {

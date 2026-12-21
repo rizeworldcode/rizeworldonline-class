@@ -964,6 +964,21 @@ async function initStore() {
 
     await Session.deleteMany({ sessionId: { $in: DUMMY_SESSION_IDS } });
     await Note.deleteMany({ noteId: { $in: ['NOTE-101', 'NOTE-102', 'NOTE-103'] } });
+    mongoose.connection.on('disconnected', () => {
+      isMongoConnected = false;
+      revocationSyncHealthy = false;
+      ensureSecurityIndexes(false).catch(() => {});
+    });
+    mongoose.connection.on('error', () => {
+      isMongoConnected = false;
+      revocationSyncHealthy = false;
+      ensureSecurityIndexes(false).catch(() => {});
+    });
+    mongoose.connection.on('reconnected', () => {
+      isMongoConnected = true;
+      revocationSyncHealthy = false;
+      ensureSecurityIndexes(false).catch(() => {});
+    });
     await ensureSecurityIndexes(isMongoConnected);
     startRoomRevocationSync();
     console.log('✅ Connected Accounts, Class Sessions & Clean Notes in MongoDB');
@@ -998,6 +1013,7 @@ app.get('/api/health', (req, res) => {
     dbMode: isMongoConnected ? 'mongodb' : 'in-memory-fallback',
     authDbMode: isAuthMongoConnected ? 'mongodb' : 'disconnected',
     securityIndexesVerified: isSecurityIndexesVerified(),
+    revocationSyncHealthy,
   });
 });
 
@@ -1038,6 +1054,17 @@ if (process.env.NODE_ENV === 'test' && process.env.ENABLE_GROUPA_FAULT_HOOK === 
     if (action === 'simulate_mongo_up') {
       isMongoConnected = true;
       return res.json({ success: true, isMongoConnected });
+    }
+    if (action === 'simulate_mongo_reconnect') {
+      isMongoConnected = true;
+      revocationSyncHealthy = false;
+      await ensureSecurityIndexes(false);
+      return res.json({
+        success: true,
+        isMongoConnected,
+        securityIndexesVerified: isSecurityIndexesVerified(),
+        revocationSyncHealthy,
+      });
     }
     if (action === 'simulate_changestream_error') {
       if (roomRevocationChangeStream) {
@@ -2341,7 +2368,7 @@ function enqueueRevocationSync(taskFn) {
 }
 
 async function applyAuthoritativeRevocationSnapshot() {
-  if (!isMongoConnected) {
+  if (!isMongoConnected || !isSecurityIndexesVerified()) {
     revocationSyncHealthy = false;
     return false;
   }
@@ -2350,6 +2377,10 @@ async function applyAuthoritativeRevocationSnapshot() {
     if (testReconcileGate && testReconcileGate.releasePromise) {
       if (testReconcileGate.markStarted) testReconcileGate.markStarted();
       await testReconcileGate.releasePromise;
+    }
+    if (!isMongoConnected || !isSecurityIndexesVerified()) {
+      revocationSyncHealthy = false;
+      return false;
     }
     const nextBySession = new Map();
     for (const doc of docs) {
@@ -3781,7 +3812,16 @@ io.on('connection', (socket) => {
     }
     const rId = String(sessionId || '').trim();
     if (!rId) return;
+    if (normId(streamSessionId) !== 'DASHBOARD' && normId(rId) !== normId(streamSessionId)) {
+      socket.emit('join_rejected', { roomId: rId, studentId: user.instituteId, code: 'FORBIDDEN_SESSION', message: 'Stream token not scoped for this session.' });
+      return;
+    }
     const studentId = user.instituteId;
+    const sessionExists = await Session.exists({ sessionId: rId }).catch(() => null);
+    if (!sessionExists) {
+      socket.emit('join_rejected', { roomId: rId, studentId, code: 'SESSION_NOT_FOUND', message: 'Class session not found.' });
+      return;
+    }
     const removed = await isParticipantRemovedPersistent(rId, studentId, isMongoConnected).catch(() => true);
     if (removed) {
       socket.emit('join_rejected', { roomId: rId, studentId, code: 'REMOVED_FROM_CLASS', message: 'Removed from class.' });
@@ -3814,6 +3854,10 @@ io.on('connection', (socket) => {
     const studentName = user.name || 'Student';
     const batch = payload.student?.batch || payload.batch || 'AI & Digital Marketing';
     if (!roomId || !studentId) return;
+    if (normId(streamSessionId) !== 'DASHBOARD' && normId(roomId) !== normId(streamSessionId)) {
+      socket.emit('join_rejected', { roomId, studentId, code: 'FORBIDDEN_SESSION', message: 'Stream token not scoped for this session.' });
+      return;
+    }
 
     const sessionExists = await Session.exists({ sessionId: roomId }).catch(() => null);
     if (!sessionExists) {
@@ -3871,6 +3915,7 @@ io.on('connection', (socket) => {
     const user = socket.data.user;
     if (!user) return;
     const roomId = String(payload.roomId || payload.sessionId || '').trim();
+    if (!roomId || (normId(streamSessionId) !== 'DASHBOARD' && normId(roomId) !== normId(streamSessionId))) return;
     const studentId = user.instituteId;
     const room = liveRooms[roomId];
     if (!room) return;
@@ -4103,7 +4148,7 @@ io.on('connection', (socket) => {
     }
     const rId = roomId || socket.roomId || socket.data.streamSessionId;
     const user = socket.data.user;
-    if (!user || !frame || socket.data.streamSessionId === 'DASHBOARD') return;
+    if (!user || !frame || !rId || normId(rId) !== normId(streamSessionId) || normId(streamSessionId) === 'DASHBOARD') return;
     const sKey = user.instituteId;
     if (user.role !== 'trainer') {
       const existingRoom = liveRooms[rId];
@@ -4138,7 +4183,7 @@ io.on('connection', (socket) => {
     }
     const rId = roomId || socket.roomId || socket.data.streamSessionId;
     const user = socket.data.user;
-    if (!user || socket.data.streamSessionId === 'DASHBOARD') return;
+    if (!user || !rId || normId(rId) !== normId(streamSessionId) || normId(streamSessionId) === 'DASHBOARD') return;
     const sKey = user.instituteId;
     const existingRoom = liveRooms[rId];
     if (user.role !== 'trainer' && (!existingRoom || existingRoom.removedStudents?.[sKey] || !existingRoom.approvedStudents?.[sKey])) return;
@@ -4178,9 +4223,14 @@ io.on('connection', (socket) => {
   });
 
   socket.on('webrtc_ready', ({ roomId } = {}) => {
+    if (!isMongoConnected || !isSecurityIndexesVerified() || !revocationSyncHealthy) {
+      socket.emit('auth_error', { code: 'AUTH_VERIFICATION_UNAVAILABLE', message: 'Authorization unavailable.' });
+      socket.disconnect(true);
+      return;
+    }
     const rId = roomId || socket.roomId || socket.data.streamSessionId;
     const user = socket.data.user;
-    if (!user || !socket.roomId || socket.data.streamSessionId === 'DASHBOARD') return;
+    if (!user || !socket.roomId || !rId || normId(rId) !== normId(streamSessionId) || normId(streamSessionId) === 'DASHBOARD') return;
     socket.to(rId).emit('webrtc_ready', {
       peerId: user.instituteId,
       role: user.role,
@@ -4197,7 +4247,7 @@ io.on('connection', (socket) => {
     const rId = roomId || socket.roomId || socket.data.streamSessionId;
     const user = socket.data.user;
     const room = liveRooms[rId];
-    if (!user || !room || socket.data.streamSessionId === 'DASHBOARD') return;
+    if (!user || !room || !rId || normId(rId) !== normId(streamSessionId) || normId(streamSessionId) === 'DASHBOARD') return;
     const sKey = user.instituteId;
     if (user.role !== 'trainer' && (room.removedStudents?.[sKey] || !room.approvedStudents?.[sKey] || room.mutedStudents?.[sKey])) {
       return;
@@ -4214,7 +4264,7 @@ io.on('connection', (socket) => {
     const rId = roomId || socket.roomId || socket.data.streamSessionId;
     const user = socket.data.user;
     const room = liveRooms[rId];
-    if (!user || !room || !pcm || socket.data.streamSessionId === 'DASHBOARD') return;
+    if (!user || !room || !pcm || !rId || normId(rId) !== normId(streamSessionId) || normId(streamSessionId) === 'DASHBOARD') return;
     const sKey = user.instituteId;
     if (user.role !== 'trainer' && (room.removedStudents?.[sKey] || !room.approvedStudents?.[sKey] || room.mutedStudents?.[sKey])) {
       return;
@@ -4308,7 +4358,7 @@ io.on('connection', (socket) => {
     if (!emoji) return;
     const rId = roomId || socket.roomId || socket.data.streamSessionId;
     const user = socket.data.user;
-    if (!user || socket.data.streamSessionId === 'DASHBOARD') return;
+    if (!user || !rId || normId(rId) !== normId(streamSessionId) || normId(streamSessionId) === 'DASHBOARD') return;
     if (!(await verifySocketSensitiveOp(socket, rId, { requireApprovedStudent: user.role !== 'trainer' }))) return;
     const payload = {
       id: id || `react-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -4326,7 +4376,7 @@ io.on('connection', (socket) => {
     const { roomId, handRaised } = payload || {};
     const rId = roomId || socket.roomId || socket.data.streamSessionId;
     const user = socket.data.user;
-    if (!user || socket.data.streamSessionId === 'DASHBOARD') return;
+    if (!user || !rId || normId(rId) !== normId(streamSessionId) || normId(streamSessionId) === 'DASHBOARD') return;
     if (!(await verifySocketSensitiveOp(socket, rId, { requireApprovedStudent: user.role !== 'trainer' }))) return;
     const sName = user.name || 'Student';
     const sId = user.instituteId;
@@ -4368,7 +4418,7 @@ io.on('connection', (socket) => {
   socket.on('leave_class', ({ roomId } = {}) => {
     const rId = socket.roomId || roomId || socket.data.streamSessionId;
     const usr = socket.data.user;
-    if (rId && liveRooms[rId] && usr) {
+    if (rId && normId(rId) === normId(streamSessionId) && liveRooms[rId] && usr) {
       const room = liveRooms[rId];
       const wasPresent = (room.participants || []).some((p) => p.instituteId === usr.instituteId);
       room.participants = (room.participants || []).filter((p) => p.instituteId !== usr.instituteId);
@@ -4486,6 +4536,7 @@ voiceNs.on('connection', (vSocket) => {
       return;
     }
     const rId = roomId || vSocket.roomId || streamSessionId;
+    if (!rId || normId(rId) !== normId(streamSessionId) || normId(streamSessionId) === 'DASHBOARD') return;
     const room = liveRooms[rId];
     const sKey = authUser.instituteId;
     if (authUser.role !== 'trainer' && (!room || room.removedStudents?.[sKey] || !room.approvedStudents?.[sKey] || room.mutedStudents?.[sKey])) {
@@ -4516,6 +4567,7 @@ voiceNs.on('connection', (vSocket) => {
       return;
     }
     const rId = roomId || vSocket.roomId || streamSessionId;
+    if (!rId || normId(rId) !== normId(streamSessionId) || normId(streamSessionId) === 'DASHBOARD') return;
     const room = liveRooms[rId];
     const sKey = authUser.instituteId;
     if (authUser.role !== 'trainer' && (!room || room.removedStudents?.[sKey] || !room.approvedStudents?.[sKey] || room.mutedStudents?.[sKey])) {
