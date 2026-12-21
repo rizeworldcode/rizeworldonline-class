@@ -581,19 +581,15 @@ async function run() {
     assert.strictEqual(modLeak, false);
 
     // B6: Strict session owner permitted trainer operations vs non-owner trainer rejected
-    let ownerWbSlide = false;
-    let ownerWbAction = false;
-    let ownerWbCleared = false;
-    stuHighSock.once('whiteboard_slide', () => { ownerWbSlide = true; });
-    stuHighSock.once('whiteboard_action', () => { ownerWbAction = true; });
-    stuHighSock.once('whiteboard_cleared', () => { ownerWbCleared = true; });
+    const ownerWbSlide = new Promise((resolve) => { const t = setTimeout(() => resolve(false), 3000); stuHighSock.once('whiteboard_slide', () => { clearTimeout(t); resolve(true); }); });
+    const ownerWbAction = new Promise((resolve) => { const t = setTimeout(() => resolve(false), 3000); stuHighSock.once('whiteboard_action', () => { clearTimeout(t); resolve(true); }); });
+    const ownerWbCleared = new Promise((resolve) => { const t = setTimeout(() => resolve(false), 3000); stuHighSock.once('whiteboard_cleared', () => { clearTimeout(t); resolve(true); }); });
     trHighSock.emit('whiteboard_slide', { roomId: SESSION_ID, slide: 'slide-1' });
     trHighSock.emit('whiteboard_draw', { roomId: SESSION_ID, x0: 1, y0: 1, x1: 5, y1: 5 });
     trHighSock.emit('whiteboard_clear', { roomId: SESSION_ID });
-    await new Promise((r) => setTimeout(r, 250));
-    assert.strictEqual(ownerWbSlide, true);
-    assert.strictEqual(ownerWbAction, true);
-    assert.strictEqual(ownerWbCleared, true);
+    assert.strictEqual(await ownerWbSlide, true);
+    assert.strictEqual(await ownerWbAction, true);
+    assert.strictEqual(await ownerWbCleared, true);
 
     const tr2TokRes = await getStreamToken(URL_A, tr2Token, SESSION_ID);
     assert.strictEqual(tr2TokRes.status, 403);
@@ -631,6 +627,246 @@ async function run() {
     unappSock.disconnect();
     trHighSock.disconnect();
     console.log('✅ PASS (Focused B1–B8): Identity spoofing, cross-session, unapproved cam, /voice, moderation, owner vs non-owner, removal & DASHBOARD verified');
+
+    // Focused Runtime Tests B9–B13: Remaining 18 Socket.IO handlers/aliases
+    await ActiveStreamConnection.deleteMany({ sessionId: /^SES-TEST-/ });
+    await fetch(`${URL_A}/api/sessions/${SESSION_ID}/respond-join`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${trToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ studentId: 'TEST-STU-ONLINE', approved: true }),
+    });
+    const trRemSock = await connectSocket(URL_A, (await getStreamToken(URL_A, trToken, SESSION_ID)).data.streamToken);
+    const stuRemSock = await connectSocket(URL_A, (await getStreamToken(URL_A, stuToken, SESSION_ID)).data.streamToken);
+    const unappRemSock = await connectSocket(URL_A, (await getStreamToken(URL_A, unappToken, SESSION_ID)).data.streamToken);
+    trRemSock.emit('join_class', { roomId: SESSION_ID });
+    stuRemSock.emit('join_class', { roomId: SESSION_ID });
+    unappRemSock.emit('join_class', { roomId: SESSION_ID });
+    await new Promise((r) => setTimeout(r, 300));
+
+    // B13a (before unapp approval): request_join_class & cancel_request aliases
+    const reqAliasPromise = new Promise((resolve) => {
+      const t = setTimeout(() => resolve(null), 3000);
+      const h = (list) => {
+        if (Array.isArray(list) && list.some((r) => r.instituteId === 'TEST-STU-UNAPPROVED')) {
+          clearTimeout(t); stuRemSock.off('join_requests_updated', h); resolve(list);
+        }
+      };
+      stuRemSock.on('join_requests_updated', h);
+    });
+    unappRemSock.emit('request_join_class', { roomId: SESSION_ID, studentId: 'FORGED-ALIAS' });
+    const reqAliasList = await reqAliasPromise;
+    assert(Array.isArray(reqAliasList) && reqAliasList.some((r) => r.instituteId === 'TEST-STU-UNAPPROVED') && !reqAliasList.some((r) => r.instituteId === 'FORGED-ALIAS'));
+    const cancelAliasPromise = new Promise((resolve) => {
+      const t = setTimeout(() => resolve(null), 3000);
+      const h = (list) => {
+        if (Array.isArray(list) && !list.some((r) => r.instituteId === 'TEST-STU-UNAPPROVED')) {
+          clearTimeout(t); stuRemSock.off('join_requests_updated', h); resolve(list);
+        }
+      };
+      stuRemSock.on('join_requests_updated', h);
+    });
+    unappRemSock.emit('cancel_request', { roomId: SESSION_ID, studentId: 'TEST-STU-ONLINE' });
+    assert(Array.isArray(await cancelAliasPromise));
+
+    // B9: Trainer moderation & controls (trainer_respond_join, trainer_unmute_student, trainer_reply, switch_mode)
+    let remLeak = false;
+    stuRemSock.on('mode_switched', () => { remLeak = true; });
+    for (const [ev, pl] of [
+      ['trainer_respond_join', { roomId: SESSION_ID, studentId: 'TEST-STU-UNAPPROVED', approved: true }],
+      ['trainer_unmute_student', { roomId: SESSION_ID, studentId: 'TEST-STU-ONLINE' }],
+      ['trainer_reply', { roomId: SESSION_ID, studentId: 'TEST-STU-ONLINE', text: 'SpoofReply' }],
+      ['switch_mode', { roomId: SESSION_ID, mode: 'whiteboard' }],
+    ]) {
+      const denied = await new Promise((resolve) => {
+        const t = setTimeout(() => resolve(null), 3000);
+        stuRemSock.once('permission_denied', (p) => { clearTimeout(t); resolve(p); });
+        stuRemSock.emit(ev, pl);
+      });
+      assert.strictEqual(denied?.code, 'FORBIDDEN_ROLE');
+    }
+    assert.strictEqual(remLeak, false);
+
+    // Strict owner executes trainer_respond_join, trainer_unmute_student, trainer_reply, switch_mode
+    const approvedEv = new Promise((resolve) => {
+      const t = setTimeout(() => resolve(null), 3000);
+      unappRemSock.once('join_approved', (p) => { clearTimeout(t); resolve(p); });
+    });
+    trRemSock.emit('trainer_respond_join', { roomId: SESSION_ID, studentId: 'TEST-STU-UNAPPROVED', approved: true });
+    assert.strictEqual((await approvedEv)?.roomId, SESSION_ID);
+
+    trRemSock.emit('trainer_unmute_student', { roomId: SESSION_ID, studentId: 'TEST-STU-ONLINE' });
+    let unappGotReply = false;
+    unappRemSock.on('new_message', () => { unappGotReply = true; });
+    const replyEv = new Promise((resolve) => {
+      const t = setTimeout(() => resolve(null), 3000);
+      stuRemSock.once('new_message', (p) => { clearTimeout(t); resolve(p); });
+    });
+    trRemSock.emit('trainer_reply', { roomId: SESSION_ID, studentId: 'TEST-STU-ONLINE', text: 'OwnerReply1' });
+    const replyMsg = await replyEv;
+    assert.strictEqual(replyMsg?.text, 'OwnerReply1');
+    assert.strictEqual(replyMsg?.fromRole, 'trainer');
+    assert.strictEqual(unappGotReply, false);
+
+    const modeEv = new Promise((resolve) => {
+      const t = setTimeout(() => resolve(null), 3000);
+      stuRemSock.once('mode_switched', (p) => { clearTimeout(t); resolve(p); });
+    });
+    trRemSock.emit('switch_mode', { roomId: SESSION_ID, mode: 'whiteboard' });
+    assert.strictEqual((await modeEv)?.mode, 'whiteboard');
+
+    // B10: screen_frame, screen_share_state, audio_chunk on /, media_state
+    let scrLeak = false;
+    trRemSock.on('screen_frame', () => { scrLeak = true; });
+    for (const [ev, pl] of [
+      ['screen_frame', { roomId: SESSION_ID, frame: 'data:image/jpeg;base64,BAD', seq: 1 }],
+      ['screen_share_state', { roomId: SESSION_ID, active: true }],
+    ]) {
+      const denied = await new Promise((resolve) => {
+        const t = setTimeout(() => resolve(null), 3000);
+        unappRemSock.once('permission_denied', (p) => { clearTimeout(t); resolve(p); });
+        unappRemSock.emit(ev, pl);
+      });
+      assert.strictEqual(denied?.code, 'FORBIDDEN_ROLE');
+    }
+    assert.strictEqual(scrLeak, false);
+
+    const scrStateEv = new Promise((resolve) => {
+      const t = setTimeout(() => resolve(null), 3000);
+      stuRemSock.once('screen_share_state', (p) => { clearTimeout(t); resolve(p); });
+    });
+    const scrFrameEv = new Promise((resolve) => {
+      const t = setTimeout(() => resolve(null), 3000);
+      stuRemSock.once('screen_frame', (p) => { clearTimeout(t); resolve(p); });
+    });
+    trRemSock.emit('screen_share_state', { roomId: SESSION_ID, active: true });
+    trRemSock.emit('screen_frame', { roomId: SESSION_ID, frame: 'data:image/jpeg;base64,OK', seq: 1 });
+    assert.strictEqual((await scrStateEv)?.presenterId, 'TEST-TRN-1');
+    assert.strictEqual((await scrFrameEv)?.presenterId, 'TEST-TRN-1');
+
+    const mainChunkEv = new Promise((resolve) => {
+      const t = setTimeout(() => resolve(null), 3000);
+      trRemSock.once('audio_chunk', (p) => { clearTimeout(t); resolve(p); });
+    });
+    const mediaEv = new Promise((resolve) => {
+      const t = setTimeout(() => resolve(null), 3000);
+      trRemSock.once('media_state', (p) => { clearTimeout(t); resolve(p); });
+    });
+    stuRemSock.emit('audio_chunk', { roomId: SESSION_ID, audio: 'main-chunk-1' });
+    stuRemSock.emit('media_state', { roomId: SESSION_ID, isMicOn: true, isCameraOn: true });
+    assert.strictEqual((await mainChunkEv)?.senderId, 'TEST-STU-ONLINE');
+    assert.strictEqual((await mediaEv)?.isMicOn, true);
+
+    // Mute student -> audio_chunk dropped, media_state forces isMicOn: false
+    await fetch(`${URL_A}/api/sessions/${SESSION_ID}/mute-student`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${trToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ studentId: 'TEST-STU-ONLINE' }),
+    });
+    let mutedMainChunk = false;
+    trRemSock.on('audio_chunk', () => { mutedMainChunk = true; });
+    const mutedMediaEv = new Promise((resolve) => {
+      const t = setTimeout(() => resolve(null), 3000);
+      trRemSock.once('media_state', (p) => { clearTimeout(t); resolve(p); });
+    });
+    stuRemSock.emit('audio_chunk', { roomId: SESSION_ID, audio: 'muted-chunk' });
+    stuRemSock.emit('media_state', { roomId: SESSION_ID, isMicOn: true, isCameraOn: true });
+    assert.strictEqual((await mutedMediaEv)?.isMicOn, false);
+    assert.strictEqual(mutedMainChunk, false);
+
+    // B11: ask_question & send_message
+    const askEv = new Promise((resolve) => {
+      const t = setTimeout(() => resolve(null), 3000);
+      trRemSock.once('trainer_received_question', (p) => { clearTimeout(t); resolve(p); });
+    });
+    stuRemSock.emit('ask_question', { roomId: SESSION_ID, text: 'Question 1', studentId: 'FORGED-STU' });
+    assert.strictEqual((await askEv)?.studentId, 'TEST-STU-ONLINE');
+
+    const trAskDenied = await new Promise((resolve) => {
+      const t = setTimeout(() => resolve(null), 3000);
+      trRemSock.once('permission_denied', (p) => { clearTimeout(t); resolve(p); });
+      trRemSock.emit('ask_question', { roomId: SESSION_ID, text: 'TrainerAsk' });
+    });
+    assert.strictEqual(trAskDenied?.code, 'FORBIDDEN_ROLE');
+
+    const trMsgEv = new Promise((resolve) => {
+      const t = setTimeout(() => resolve(null), 3000);
+      stuRemSock.once('new_message', (p) => { clearTimeout(t); resolve(p); });
+    });
+    trRemSock.emit('send_message', { roomId: SESSION_ID, msg: { text: 'TrainerBroadcast' } });
+    assert.strictEqual((await trMsgEv)?.fromRole, 'trainer');
+
+    const stuMsgEv = new Promise((resolve) => {
+      const t = setTimeout(() => resolve(null), 3000);
+      trRemSock.once('trainer_received_question', (p) => { clearTimeout(t); resolve(p); });
+    });
+    stuRemSock.emit('send_message', { roomId: SESSION_ID, msg: { text: 'StudentChatQ' } });
+    assert.strictEqual((await stuMsgEv)?.studentId, 'TEST-STU-ONLINE');
+
+    // B12: webrtc_ready, webrtc_signal & remaining whiteboard aliases (whiteboard_action, whiteboard_draw_line, whiteboard_cleared)
+    const wrReadyEv = new Promise((resolve) => {
+      const t = setTimeout(() => resolve(null), 3000);
+      trRemSock.once('webrtc_ready', (p) => { clearTimeout(t); resolve(p); });
+    });
+    stuRemSock.emit('webrtc_ready', { roomId: SESSION_ID });
+    assert.strictEqual((await wrReadyEv)?.peerId, 'TEST-STU-ONLINE');
+
+    const wrSigEv = new Promise((resolve) => {
+      const t = setTimeout(() => resolve(null), 3000);
+      trRemSock.once('webrtc_signal', (p) => { clearTimeout(t); resolve(p); });
+    });
+    stuRemSock.emit('webrtc_signal', { roomId: SESSION_ID, toId: 'TEST-TRN-1', signal: { type: 'offer' }, fromId: 'FORGED-PEER' });
+    assert.strictEqual((await wrSigEv)?.fromId, 'TEST-STU-ONLINE');
+
+    const wbActEv = new Promise((resolve) => {
+      const t = setTimeout(() => resolve(null), 3000);
+      stuRemSock.once('whiteboard_action', (p) => { clearTimeout(t); resolve(p); });
+    });
+    trRemSock.emit('whiteboard_action', { roomId: SESSION_ID, action: { tool: 'rect', x: 1 } });
+    assert.strictEqual((await wbActEv)?.tool, 'rect');
+
+    const wbLineEv = new Promise((resolve) => {
+      const t = setTimeout(() => resolve(null), 3000);
+      stuRemSock.once('whiteboard_action', (p) => { clearTimeout(t); resolve(p); });
+    });
+    trRemSock.emit('whiteboard_draw_line', { roomId: SESSION_ID, x0: 1, y0: 2, x1: 3, y1: 4 });
+    assert.strictEqual((await wbLineEv)?.tool, 'pen');
+
+    const wbClearedEv = new Promise((resolve) => {
+      const t = setTimeout(() => resolve(null), 3000);
+      stuRemSock.once('whiteboard_cleared', () => { clearTimeout(t); resolve(true); });
+    });
+    trRemSock.emit('whiteboard_cleared', { roomId: SESSION_ID });
+    assert.strictEqual(await wbClearedEv, true);
+
+    // B13b: leave_class & end_class
+    const leftEv = new Promise((resolve) => {
+      const t = setTimeout(() => resolve(null), 3000);
+      trRemSock.once('user_left', (p) => { clearTimeout(t); resolve(p); });
+    });
+    stuRemSock.emit('leave_class', { roomId: SESSION_ID });
+    assert.strictEqual((await leftEv)?.instituteId, 'TEST-STU-ONLINE');
+
+    let endClassLeak = false;
+    trRemSock.on('sessions_updated', () => { endClassLeak = true; });
+    const endDenied = await new Promise((resolve) => {
+      const t = setTimeout(() => resolve(null), 3000);
+      unappRemSock.once('permission_denied', (p) => { clearTimeout(t); resolve(p); });
+      unappRemSock.emit('end_class', { roomId: SESSION_ID });
+    });
+    assert.strictEqual(endDenied?.code, 'FORBIDDEN_ROLE');
+    assert.strictEqual(endClassLeak, false);
+
+    const endOkEv = new Promise((resolve) => {
+      const t = setTimeout(() => resolve(null), 3000);
+      unappRemSock.once('sessions_updated', (p) => { clearTimeout(t); resolve(p); });
+    });
+    trRemSock.emit('end_class', { roomId: SESSION_ID });
+    assert(await endOkEv !== null);
+
+    unappRemSock.disconnect();
+    stuRemSock.disconnect();
+    trRemSock.disconnect();
+    console.log('✅ PASS (Focused B9–B13): Remaining 18 handlers/aliases (moderation, screen-share, Q&A, WebRTC, whiteboard aliases, leave_class & end_class) verified');
 
     // Abuse disconnect check (use unapproved student or re-approved student)
     await fetch(`${URL_A}/api/sessions/${SESSION_ID}/respond-join`, {

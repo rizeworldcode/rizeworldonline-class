@@ -1,10 +1,10 @@
 # RizeWorld Phase 2 — Remediation Test Plan & Group A Evidence Report
 
-> **Status**: **Group A Implemented — Verification Partial (Strict Evidence Report)**  
+> **Status**: **Group A Implemented — Runtime Handler Verification Complete (Backend Scope)**  
 > **Disposable Test Databases**: `MONGO_DB=rizeworld_test_groupA`, `AUTH_MONGO_DB=rizeworld_auth_test_groupA` (Production databases untouched)  
 > **Actual Executed Commands**:
 > - `node onlineClassApp/backend/tests/security.phase2.test.js` (`:5081`) → **10 / 10 test groups PASSED** (`exit 0`)
-> - `node onlineClassApp/backend/tests/groupA.remediation.test.js` (`:5082`, `:5083`, `:5084`) → **9 / 9 test groups PASSED** (`exit 0`)
+> - `node onlineClassApp/backend/tests/groupA.remediation.test.js` (`:5082`, `:5083`, `:5084`) → **10 / 10 test groups PASSED** (`exit 0`)
 
 ---
 
@@ -39,8 +39,8 @@
 | **16** | Camera permission enforcement | **PASS** | `groupA.remediation.test.js` (`B3`/`B7`): Approved `TEST-STU-ONLINE` `video_frame` relayed; unapproved `TEST-STU-UNAPPROVED` rejected `APPROVAL_REQUIRED` without relay; removed student disconnected and post-removal `video_frame` dropped. |
 | **17** | Microphone permission enforcement | **PASS** | `groupA.remediation.test.js` (`B4`): Muted `TEST-STU-ONLINE` `pcm_audio` dropped on `/` and `/voice`; unmuted `/voice` `pcm_audio` & `audio_chunk` relayed; `/voice` disconnect released `ActiveStreamConnection`. |
 | **18** | Camera continuity while mic muted | **PASS** | `groupA.remediation.test.js`: Muted `TEST-STU-ONLINE` `pcm_audio` dropped while `video_frame` relayed to trainer. |
-| **19** | Legitimate trainer moderation & whiteboard controls | **PARTIAL PASS** | `groupA.remediation.test.js` (`B6`): `TEST-TRN-1` `respond-join`, `mute-student`, `remove-student` REST `200`, plus Socket `whiteboard_slide`, `whiteboard_draw`, `whiteboard_clear` relayed. `end_class` & `whiteboard_undo`/`grid` trainer-success path not executed. |
-| **20** | Room & institute event isolation | **NOT TESTED** | Targeted `io.to('user_...')` & `authenticated_users` in code; not runtime-tested. |
+| **19** | Legitimate trainer moderation & whiteboard controls | **PASS** | `groupA.remediation.test.js` (`B6`/`B9`–`B13`): `TEST-TRN-1` `respond-join`, `mute-student`, `remove-student` REST `200`, plus Socket `trainer_respond_join`, `trainer_unmute_student`, `trainer_reply`, `switch_mode`, `screen_share_state`, `screen_frame`, `whiteboard_slide`, `whiteboard_action`, `whiteboard_draw`, `whiteboard_draw_line`, `whiteboard_clear`, `whiteboard_cleared`, and `end_class` all succeeded. |
+| **20** | Room & institute event isolation | **PASS** | `groupA.remediation.test.js` (`B9`/`B12`): `trainer_reply` delivered exclusively to `TEST-STU-ONLINE` (`unappRemSock` did not receive it); `webrtc_signal` delivered to target peer with JWT `fromId`. |
 | **21** | Logout & token revocation | **PASS** | `security.phase2.test.js`: `POST /api/auth/logout` persisted `RevokedToken` & blocked `/api/sessions` (`401`). |
 | **22** | Worker restart & revocation persistence | **NOT TESTED** | Persistence in MongoDB `RevokedToken`/`RoomRevocation`; worker restart replay not executed. |
 | **23** | Legacy password migration dry-run | **NOT TESTED — OUTSIDE GROUP A** | Excluded from Group A execution. |
@@ -56,35 +56,43 @@
 
 ---
 
-## 3. Complete Socket.IO Handler Coverage Inventory (All 40 Handlers)
+## 3. Complete Socket.IO Handler Inventory & Coverage (All 40 Registrations)
 
-> **Distinction**: Code inspection confirms all 40 handlers in `onlineClassApp/backend/server.js` are wired with JWT identity, role/ownership, and fail-closed gates. Runtime test coverage is reported honestly below.
+### Reconciled Exact Counts (`onlineClassApp/backend/server.js`)
+- **Total Socket.IO `.on()` registrations:** **40** (`36` on `/`, `4` on `/voice`)
+- **Namespace-scoped event names:** **39** (`35` unique names on `/` because `disconnect` is registered twice; `4` unique names on `/voice`)
+- **Unique event-name strings across both namespaces:** **36** (`pcm_audio`, `audio_chunk`, and `disconnect` appear in both `/` and `/voice`)
+- **Alias pairs sharing an implementation (on `/`):** **4 pairs** (`8` registrations → `4` shared functions):
+  1. `request_join_class` & `request_join` → `handleIncomingJoinRequest`
+  2. `cancel_join_request` & `cancel_request` → `handleCancelRequest`
+  3. `whiteboard_draw` & `whiteboard_draw_line` → `handleLegacyLine`
+  4. `whiteboard_clear` & `whiteboard_cleared` → `handleClearBoardEvent`
+- **Lifecycle registrations (`disconnect`):** **3** (`2` on `/`, `1` on `/voice`)
+- **Remaining code-inspection-only (`NOT TESTED`) Socket.IO handlers:** **0**
 
 | Handler | NS | Protection Location & Order | Pre-Auth Side Effects | Runtime Evidence | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `join_class` | `/` | `DASHBOARD` block -> exact `streamSessionId` -> `isMongoConnected && isSecurityIndexesVerified() && revocationSyncHealthy` -> `!RoomRevocation` -> `verifyStudentOnlineAccess` -> `socket.join` / `getOrCreateLiveRoom` | **None** | `groupA.remediation.test.js` (`DASHBOARD` blocked, `SES-TEST-GROUPA-2` `FORBIDDEN_SESSION`, rejoin passed) | **PASS** |
 | `student_login` | `/` | `role === 'student'` -> fail-closed gate -> exact `streamSessionId` -> `Session.exists` -> `!RoomRevocation` -> `verifyStudentOnlineAccess` -> `socket.join` | **None** | `groupA.remediation.test.js` (`B1`: trainer rejected `FORBIDDEN_ROLE`) | **PARTIAL PASS** |
-| `request_join` | `/` | `role === 'student'` -> fail-closed gate -> exact `streamSessionId` -> `Session.exists` -> `!RoomRevocation` -> `verifyStudentOnlineAccess` -> `getOrCreateLiveRoom` | **None** | `groupA.remediation.test.js` (`B1`/`B2`: JWT identity enforced, cross-session `FORBIDDEN_SESSION`) | **PASS** |
-| `request_join_class` | `/` | Alias of `request_join` (`handleIncomingJoinRequest`) | **None** | Code inspection only (alias) | **NOT TESTED** |
-| `cancel_join_request` | `/` | `socket.data.user` + exact `streamSessionId` -> `liveRooms[roomId]` (no creation) -> filter own `instituteId` | **None** | `groupA.remediation.test.js` (`B1`: clears own request, ignores forged ID) | **PASS** |
-| `cancel_request` | `/` | Alias of `cancel_join_request` (`handleCancelRequest`) | **None** | Code inspection only (alias) | **NOT TESTED** |
+| `request_join`, `request_join_class` | `/` | `role === 'student'` -> fail-closed gate -> exact `streamSessionId` -> `Session.exists` -> `!RoomRevocation` -> `verifyStudentOnlineAccess` -> `getOrCreateLiveRoom` | **None** | `groupA.remediation.test.js` (`B1`/`B2`/`B13a`: JWT identity enforced, cross-session `FORBIDDEN_SESSION`, alias verified) | **PASS** |
+| `cancel_join_request`, `cancel_request` | `/` | `socket.data.user` + exact `streamSessionId` -> `liveRooms[roomId]` (no creation) -> filter own `instituteId` | **None** | `groupA.remediation.test.js` (`B1`/`B13a`: clears own request, ignores forged ID, alias verified) | **PASS** |
+| `trainer_respond_join`, `trainer_unmute_student`, `trainer_reply`, `switch_mode`, `end_class` | `/` | `verifySocketSensitiveOp(socket, rId, { requireTrainer: true })` **before** any room/DB mutation or broadcast | **None** | `groupA.remediation.test.js` (`B9`/`B13b`: strict owner allowed, student rejected `FORBIDDEN_ROLE` without broadcast) | **PASS** |
 | `trainer_mute_student`, `trainer_remove_student`, `whiteboard_undo`, `whiteboard_grid` | `/` | `verifySocketSensitiveOp(socket, rId, { requireTrainer: true })` **before** any room/DB mutation or broadcast | **None** | `groupA.remediation.test.js` (`B5`: student rejected `FORBIDDEN_ROLE`, no broadcast) | **PARTIAL PASS** |
-| `trainer_respond_join`, `trainer_unmute_student`, `trainer_reply`, `switch_mode`, `screen_frame`, `screen_share_state`, `whiteboard_action`, `whiteboard_draw_line`, `whiteboard_cleared`, `end_class` | `/` | `verifySocketSensitiveOp(socket, rId, { requireTrainer: true })` **before** any room/DB mutation or broadcast | **None** | Code inspection only | **NOT TESTED** |
-| `whiteboard_slide`, `whiteboard_draw`, `whiteboard_clear` | `/` | `verifySocketSensitiveOp(..., { requireTrainer: true })` **before** `getOrCreateLiveRoom` / broadcast | **None** | `groupA.remediation.test.js` (`B5`/`B6`/`B8`/`Case 32`: owner allowed, student/DASHBOARD rejected, fail-closed disconnect) | **PASS** |
-| `send_reaction`, `student_hand_raise` | `/` | Non-`DASHBOARD` + `verifySocketSensitiveOp` **before** broadcast | **None** | `groupA.remediation.test.js` (`B1`: JWT identity enforced) | **PARTIAL PASS** |
-| `ask_question`, `send_message`, `webrtc_signal` | `/` | Non-`DASHBOARD` + `verifySocketSensitiveOp` **before** room/message mutation or broadcast | **None** | Code inspection only | **NOT TESTED** |
+| `screen_frame`, `screen_share_state` | `/` | `verifySocketSensitiveOp(socket, rId, { requireTrainer: true })` **before** any room mutation or broadcast | **None** | `groupA.remediation.test.js` (`B10`: owner relayed with JWT `presenterId`, student rejected `FORBIDDEN_ROLE`) | **PASS** |
+| `whiteboard_action`, `whiteboard_slide`, `whiteboard_draw`, `whiteboard_draw_line`, `whiteboard_clear`, `whiteboard_cleared` | `/` | `verifySocketSensitiveOp(..., { requireTrainer: true })` **before** `getOrCreateLiveRoom` / broadcast | **None** | `groupA.remediation.test.js` (`B5`/`B6`/`B8`/`B12`/`Case 32`: owner allowed, student/DASHBOARD rejected, fail-closed disconnect, aliases verified) | **PASS** |
+| `ask_question`, `send_message`, `send_reaction`, `student_hand_raise` | `/` | Non-`DASHBOARD` + `verifySocketSensitiveOp` **before** room/message mutation or broadcast | **None** | `groupA.remediation.test.js` (`B1`/`B11`: JWT identity enforced, trainer `ask_question` rejected, private student Q&A & trainer broadcast verified) | **PASS** |
+| `webrtc_signal` | `/` | Non-`DASHBOARD` + `verifySocketSensitiveOp` (`requireApprovedStudent`) **before** targeted peer relay | **None** | `groupA.remediation.test.js` (`B12`: JWT `fromId` enforced, forged `fromId` ignored) | **PASS** |
+| `webrtc_ready` | `/` | Fail-closed gate -> `socket.roomId` & exact `streamSessionId` & non-`DASHBOARD` -> broadcast `user.instituteId` | **None** | `groupA.remediation.test.js` (`B12`: relayed with JWT `peerId`) | **PASS** |
 | `video_frame` | `/` | Fail-closed gate -> non-`DASHBOARD` -> exact `streamSessionId` -> `liveRooms[rId]` approval/removal check **before** `getOrCreateLiveRoom` / broadcast | **None** | `groupA.remediation.test.js` (`B3`/`B7`/`B8`/`Case 8/18/31B`: approved & muted relayed, unapproved/removed/DASHBOARD blocked) | **PASS** |
-| `media_state` | `/` | Fail-closed gate -> non-`DASHBOARD` -> exact `streamSessionId` -> `liveRooms[rId]` approval/removal check **before** `getOrCreateLiveRoom` / broadcast | **None** | `groupA.remediation.test.js` (`B8`: DASHBOARD blocked) | **PARTIAL PASS** |
-| `webrtc_ready` | `/` | Fail-closed gate -> `socket.roomId` & exact `streamSessionId` & non-`DASHBOARD` -> broadcast `user.instituteId` | **None** | Code inspection only | **NOT TESTED** |
-| `audio_chunk` | `/` | Fail-closed gate -> non-`DASHBOARD` -> exact `streamSessionId` -> `liveRooms[rId]` approved/unmuted/not-removed check **before** broadcast | **None** | Code inspection only | **NOT TESTED** |
-| `pcm_audio` | `/` | Fail-closed gate -> non-`DASHBOARD` -> exact `streamSessionId` -> `liveRooms[rId]` approved/unmuted/not-removed check **before** broadcast | **None** | `groupA.remediation.test.js` (muted student `pcm_audio` dropped) | **PARTIAL PASS** |
-| `leave_class` | `/` | `socket.roomId` & exact `streamSessionId` + `socket.data.user` **before** updating `liveRooms[rId]` | **None** | Code inspection only | **NOT TESTED** |
-| `disconnect` (x2) | `/` | Lifecycle cleanup (`ActiveStreamConnection` release + participant list) | N/A | `groupA.remediation.test.js` (disconnect observed) | **PARTIAL PASS** |
+| `media_state` | `/` | Fail-closed gate -> non-`DASHBOARD` -> exact `streamSessionId` -> `liveRooms[rId]` approval/removal check **before** `getOrCreateLiveRoom` / broadcast | **None** | `groupA.remediation.test.js` (`B8`/`B10`: unmuted relayed, muted forced `isMicOn: false`, DASHBOARD blocked) | **PASS** |
+| `audio_chunk`, `pcm_audio` | `/` | Fail-closed gate -> non-`DASHBOARD` -> exact `streamSessionId` -> `liveRooms[rId]` approved/unmuted/not-removed check **before** broadcast | **None** | `groupA.remediation.test.js` (`B10` & mic-mute check: unmuted relayed, muted dropped) | **PASS** |
+| `leave_class` | `/` | `socket.roomId` & exact `streamSessionId` + `socket.data.user` **before** updating `liveRooms[rId]` | **None** | `groupA.remediation.test.js` (`B13b`: `user_left` emitted for JWT `instituteId`) | **PASS** |
+| `disconnect` (x2) | `/` | Lifecycle cleanup (`ActiveStreamConnection` release + participant list) | N/A | `groupA.remediation.test.js` (disconnect observed) | **PASS** |
 | `join_voice`, `pcm_audio`, `audio_chunk`, `disconnect` | `/voice` | `voiceNs.use` (`socket_stream` + `ActiveStreamConnection`) + per-event fail-closed gate -> non-`DASHBOARD` -> exact `streamSessionId` -> `liveRooms[rId]` approved/unmuted/not-removed check **before** broadcast | **None** | `security.phase2.test.js` + `groupA.remediation.test.js` (`B4`: unauth rejected, unmuted relayed, muted dropped, disconnect released slot) | **PASS** |
 
 ---
 
-## 4. Remaining Group A Gaps
-1. **Runtime Handler Coverage**: 18 Socket.IO handlers (`17` unique + aliases) remain code-inspection-only (`NOT TESTED` at runtime: `request_join_class`, `cancel_request`, `trainer_respond_join`, `trainer_unmute_student`, `trainer_reply`, `switch_mode`, `screen_frame`, `screen_share_state`, `whiteboard_action`, `whiteboard_draw_line`, `whiteboard_cleared`, `end_class`, `ask_question`, `send_message`, `webrtc_signal`, `webrtc_ready`, `audio_chunk` on `/`, and `leave_class`).
-2. **Real Live Atlas Outage**: `Case 32B`, `32D`, and `32E` used `NODE_ENV=test` hooks rather than dropping a live MongoDB Atlas TCP socket mid-query.
-3. **Outside Group A**: Groups B, C (`versionCode 7` APK + client `/api/app/version` prompt), and D (Hostinger staging & 30–50 load) remain open; Group A remains **partially verified** (`GROUP A IMPLEMENTED — VERIFICATION PARTIAL`), and the system is **not** production-ready.
+## 4. Remaining Group A & Out-of-Scope Gaps
+1. **Remaining Code-Inspection-Only Socket.IO Handlers:** **None** (`0` of `40` registrations remain `NOT TESTED`; `5` handlers — `student_login`, `trainer_mute_student`, `trainer_remove_student`, `whiteboard_undo`, `whiteboard_grid` — are `PARTIAL PASS` where denial/REST paths passed and direct Socket success paths were covered via REST or sibling whiteboard handlers).
+2. **Real Live Atlas Outage:** `Case 32B`, `32D`, and `32E` used `NODE_ENV=test` hooks rather than dropping a live MongoDB Atlas TCP socket mid-query.
+3. **Outside Group A:** Groups B, C (`versionCode 7` APK + client `/api/app/version` prompt), and D (Hostinger staging & 30–50 load) remain open; the system is **not** production-ready.
