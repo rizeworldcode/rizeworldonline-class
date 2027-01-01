@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { io } from 'socket.io-client';
 import { getInitialApiBase, resolveWorkingApiBase } from '../apiConfig.js';
+import { authFetch, fetchStreamToken, attachStreamTokenReconnect, getStoredToken } from '../utils/authFetch.js';
 import {
   FiBookOpen,
   FiDownload,
@@ -1035,7 +1036,7 @@ export default function StudentDashboard({ user, onLogout, onJoinLive, onUpdateU
     setIsSavingAvatar(true);
     try {
       const host = await resolveWorkingApiBase();
-      const res = await fetch(`${host}/api/auth/avatar`, {
+      const res = await authFetch(`${host}/api/auth/avatar`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -1355,7 +1356,7 @@ export default function StudentDashboard({ user, onLogout, onJoinLive, onUpdateU
     const sessionsUrl = sid ? `${apiBase}/api/sessions?studentId=${sid}` : `${apiBase}/api/sessions`;
     async function fetchSessions() {
       try {
-        const res = await fetch(sessionsUrl);
+        const res = await authFetch(sessionsUrl);
         const data = await res.json();
         if (res.ok && data.success) {
           setLiveSession(data.liveSession || null);
@@ -1371,7 +1372,7 @@ export default function StudentDashboard({ user, onLogout, onJoinLive, onUpdateU
     }
     async function fetchNotes() {
       try {
-        const res = await fetch(`${apiBase}/api/notes`);
+        const res = await authFetch(`${apiBase}/api/notes`);
         const data = await res.json();
         if (res.ok && data.success && Array.isArray(data.notes)) {
           setNotesList(data.notes);
@@ -1436,20 +1437,29 @@ export default function StudentDashboard({ user, onLogout, onJoinLive, onUpdateU
 
   // Socket.IO Real-time Waiting Room
   useEffect(() => {
-    const socket = io(socketHost, {
-      transports: ['polling', 'websocket'],
-      reconnectionAttempts: 5,
-    });
-    socketRef.current = socket;
+    let cancelled = false;
+    let activeSocket = null;
+    (async () => {
+      try {
+        const streamToken = await fetchStreamToken(socketHost, 'DASHBOARD', 'socket_stream');
+        if (cancelled) return;
+        const socket = io(socketHost, {
+          transports: ['polling', 'websocket'],
+          reconnectionAttempts: 5,
+          auth: { token: streamToken },
+        });
+        attachStreamTokenReconnect(socket, socketHost, 'DASHBOARD');
+        activeSocket = socket;
+        socketRef.current = socket;
 
-    socket.on('connect', () => {
-      const activeSid = selectedSessionRef.current?.sessionId || liveSessionRef.current?.sessionId || 'SES-LIVE-101';
-      socket.emit('student_login', {
-        studentId: user?.instituteId || 'RW-STU-2026',
-        studentName: user?.name || 'Aarav Kumar',
-        sessionId: activeSid,
-      });
-    });
+        socket.on('connect', () => {
+          const activeSid = selectedSessionRef.current?.sessionId || liveSessionRef.current?.sessionId || 'SES-LIVE-101';
+          socket.emit('student_login', {
+            studentId: user?.instituteId || 'RW-STU-2026',
+            studentName: user?.name || 'Aarav Kumar',
+            sessionId: activeSid,
+          });
+        });
 
     const enterApprovedRoom = (data) => {
       const myId = user?.instituteId || 'RW-STU-2026';
@@ -1505,7 +1515,7 @@ export default function StudentDashboard({ user, onLogout, onJoinLive, onUpdateU
       try {
         const sid = encodeURIComponent(String(user?.instituteId || '').trim());
         const sessionsUrl = sid ? `${socketHost}/api/sessions?studentId=${sid}` : `${socketHost}/api/sessions`;
-        const resS = await fetch(sessionsUrl);
+        const resS = await authFetch(sessionsUrl);
         const dataS = await resS.json();
         if (resS.ok && dataS.success) {
           setLiveSession(dataS.liveSession || null);
@@ -1522,17 +1532,20 @@ export default function StudentDashboard({ user, onLogout, onJoinLive, onUpdateU
 
     socket.on('notes_updated', async () => {
       try {
-        const resN = await fetch(`${socketHost}/api/notes`);
+        const resN = await authFetch(`${socketHost}/api/notes`);
         const dataN = await resN.json();
         if (resN.ok && dataN.success && Array.isArray(dataN.notes)) {
           setNotesList(dataN.notes);
         }
       } catch (e) {}
     });
+      } catch (_) {}
+    })();
 
     return () => {
+      cancelled = true;
       if (pollTimerRef.current) clearInterval(pollTimerRef.current);
-      socket.disconnect();
+      if (activeSocket) activeSocket.disconnect();
     };
   }, [socketHost, user?.instituteId]);
 
@@ -1570,7 +1583,7 @@ export default function StudentDashboard({ user, onLogout, onJoinLive, onUpdateU
     }
 
     // 2. Reliable HTTP REST fallback (guaranteed to reach backend even if socket reconnects)
-    fetch(`${apiBase}/api/sessions/${sId}/request-join`, {
+    authFetch(`${apiBase}/api/sessions/${sId}/request-join`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ studentId, studentName, batch, sessionId: sId, roomId: sId }),
@@ -1592,7 +1605,7 @@ export default function StudentDashboard({ user, onLogout, onJoinLive, onUpdateU
       })
       .catch(() => {});
 
-    fetch(`${apiBase}/api/sessions/${sId}/join`, {
+    authFetch(`${apiBase}/api/sessions/${sId}/join`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ student: { instituteId: studentId, name: studentName, batch }, sessionId: sId, roomId: sId }),
@@ -1602,7 +1615,7 @@ export default function StudentDashboard({ user, onLogout, onJoinLive, onUpdateU
     if (pollTimerRef.current) clearInterval(pollTimerRef.current);
     pollTimerRef.current = setInterval(async () => {
       try {
-        const res = await fetch(
+        const res = await authFetch(
           `${apiBase}/api/sessions/${sId}/request-status?studentId=${studentId}`
         );
         const data = await res.json();

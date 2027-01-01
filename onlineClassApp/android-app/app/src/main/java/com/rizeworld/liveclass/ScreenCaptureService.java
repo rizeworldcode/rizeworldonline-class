@@ -123,6 +123,8 @@ public class ScreenCaptureService extends Service {
     private String presenterId = "";
     private String presenterName = "";
     private String presenterRole = "trainer";
+    private String accessToken = "";
+    private String streamToken = "";
     private long lastFrameTime = 0;
     private long lastJsPreviewTime = 0;
     private final Object frameLock = new Object();
@@ -234,8 +236,12 @@ public class ScreenCaptureService extends Service {
                                 + "&presenterRole="
                                 + URLEncoder.encode(presenterRole != null ? presenterRole : "trainer", "UTF-8");
 
+                        String authHeaderLine = (streamToken != null && !streamToken.isEmpty())
+                                ? ("Authorization: Bearer " + streamToken + "\r\n")
+                                : "";
                         String req = "GET /native-stream?" + query + " HTTP/1.1\r\n"
                                 + "Host: " + hostHeader + "\r\n"
+                                + authHeaderLine
                                 + "Upgrade: websocket\r\n"
                                 + "Connection: Upgrade\r\n"
                                 + "Sec-WebSocket-Key: " + wsKey + "\r\n"
@@ -628,6 +634,12 @@ public class ScreenCaptureService extends Service {
             String passedPresenterId = intent.getStringExtra("presenterId");
             String passedPresenterName = intent.getStringExtra("presenterName");
             String passedPresenterRole = intent.getStringExtra("presenterRole");
+            String passedAccessToken = intent.getStringExtra("accessToken");
+            String passedStreamToken = intent.getStringExtra("streamToken");
+            if (passedAccessToken != null)
+                accessToken = passedAccessToken;
+            if (passedStreamToken != null)
+                streamToken = passedStreamToken;
 
             if (passedServer != null && !passedServer.isEmpty()
                     && !passedServer.contains("localhost") && !passedServer.contains("127.0.0.1")) {
@@ -1403,6 +1415,9 @@ public class ScreenCaptureService extends Service {
                 conn.setDoOutput(true);
                 conn.setRequestProperty("Connection", "Keep-Alive");
                 conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                if (accessToken != null && !accessToken.isEmpty()) {
+                    conn.setRequestProperty("Authorization", "Bearer " + accessToken);
+                }
                 conn.setFixedLengthStreamingMode(bytes.length);
 
                 OutputStream os = conn.getOutputStream();

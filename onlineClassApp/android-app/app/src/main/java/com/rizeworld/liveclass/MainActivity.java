@@ -54,6 +54,8 @@ public class MainActivity extends Activity {
     private String pendingPresenterId = "";
     private String pendingPresenterName = "";
     private String pendingPresenterRole = "trainer";
+    private String pendingAccessToken = "";
+    private String pendingStreamToken = "";
     private boolean autoMinimizeOnStart = true;
 
     @Override
@@ -369,6 +371,13 @@ public class MainActivity extends Activity {
         public void startSystemScreenShareWithUser(final String serverUrl, final String roomId,
                 final boolean goHome, final String presenterId, final String presenterName,
                 final String presenterRole) {
+            startSystemScreenShareWithUser(serverUrl, roomId, goHome, presenterId, presenterName, presenterRole, "", "");
+        }
+
+        @JavascriptInterface
+        public void startSystemScreenShareWithUser(final String serverUrl, final String roomId,
+                final boolean goHome, final String presenterId, final String presenterName,
+                final String presenterRole, final String accessToken, final String streamToken) {
             if (activity != null && activity.mainHandler != null) {
                 activity.mainHandler.post(new Runnable() {
                     @Override
@@ -376,6 +385,8 @@ public class MainActivity extends Activity {
                         activity.pendingPresenterId = presenterId != null ? presenterId : "";
                         activity.pendingPresenterName = presenterName != null ? presenterName : "";
                         activity.pendingPresenterRole = presenterRole != null && !presenterRole.isEmpty() ? presenterRole : "trainer";
+                        activity.pendingAccessToken = accessToken != null ? accessToken : "";
+                        activity.pendingStreamToken = streamToken != null ? streamToken : "";
                     }
                 });
             }
@@ -532,6 +543,8 @@ public class MainActivity extends Activity {
                 serviceIntent.putExtra("presenterId", pendingPresenterId);
                 serviceIntent.putExtra("presenterName", pendingPresenterName);
                 serviceIntent.putExtra("presenterRole", pendingPresenterRole);
+                serviceIntent.putExtra("accessToken", pendingAccessToken);
+                serviceIntent.putExtra("streamToken", pendingStreamToken);
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     startForegroundService(serviceIntent);

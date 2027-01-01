@@ -5,6 +5,7 @@ import StudentDashboard from './components/StudentDashboard.jsx';
 import TrainerDashboard from './components/TrainerDashboard.jsx';
 import LiveClassRoom from './components/LiveClassRoom.jsx';
 import { resolveWorkingApiBase } from './apiConfig.js';
+import { authFetch } from './utils/authFetch.js';
 
 export default function App() {
   const [authData, setAuthData] = useState(() => {
@@ -95,46 +96,34 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    const token = localStorage.getItem('rizeworld_token');
+    if (token) {
+      resolveWorkingApiBase()
+        .then((host) => authFetch(`${host}/api/auth/logout`, { method: 'POST' }))
+        .catch(() => {});
+    }
     localStorage.removeItem('rizeworld_token');
     localStorage.removeItem('rizeworld_user');
     setAuthData(null);
     setActiveLiveSession(null);
   };
 
+  useEffect(() => {
+    const onExpired = () => {
+      localStorage.removeItem('rizeworld_token');
+      localStorage.removeItem('rizeworld_user');
+      setAuthData(null);
+      setActiveLiveSession(null);
+    };
+    window.addEventListener('rizeworld:auth-expired', onExpired);
+    return () => window.removeEventListener('rizeworld:auth-expired', onExpired);
+  }, []);
+
   const handleUpdateUser = (updatedUser) => {
     if (!updatedUser) return;
     localStorage.setItem('rizeworld_user', JSON.stringify(updatedUser));
     setAuthData((prev) => (prev ? { ...prev, user: updatedUser } : prev));
   };
-
-  const handleSwitchRole = (newRole) => {
-    if (newRole === 'student') {
-      const studentUser = {
-        instituteId: 'RW-STU-2026',
-        name: 'Aarav Kumar',
-        role: 'student',
-        batch: 'AI & Digital Marketing • Batch 2026-A1',
-        attendanceRate: 94,
-      };
-      localStorage.setItem('rizeworld_user', JSON.stringify(studentUser));
-      localStorage.setItem('rizeworld_token', 'demo-token-student');
-      setAuthData({ user: studentUser, token: 'demo-token-student' });
-      setActiveTab('home');
-    } else {
-      const trainerUser = {
-        instituteId: 'RW-TRN-104',
-        name: 'Prof. Neha Sharma',
-        role: 'trainer',
-        batch: 'Senior Faculty • AI & Growth Marketing',
-      };
-      localStorage.setItem('rizeworld_user', JSON.stringify(trainerUser));
-      localStorage.setItem('rizeworld_token', 'demo-token-trainer');
-      setAuthData({ user: trainerUser, token: 'demo-token-trainer' });
-      setActiveTab('studio');
-    }
-  };
-
-  const isClassLive = true;
 
   return (
     <div className={`${activeLiveSession ? 'h-screen overflow-hidden' : 'min-h-screen'} bg-slate-50 text-slate-900 flex flex-col font-sans`}>
@@ -164,7 +153,6 @@ export default function App() {
                 onJoinLive={(session) => setActiveLiveSession(session)}
                 activeTab={activeTab}
                 onTabChange={(tab) => setActiveTab(tab)}
-                onSwitchRole={handleSwitchRole}
                 onUpdateUser={handleUpdateUser}
               />
             )}

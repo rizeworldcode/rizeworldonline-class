@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { io } from 'socket.io-client';
 import { getInitialApiBase, resolveWorkingApiBase } from '../apiConfig.js';
+import { authFetch, fetchStreamToken, attachStreamTokenReconnect, getStoredToken } from '../utils/authFetch.js';
 import {
   FiArrowLeft,
   FiArrowUpRight,
@@ -239,7 +240,7 @@ export default function StudentDashboard({
     setAvatarSaving(true);
     try {
       const host = apiBase || (await resolveWorkingApiBase());
-      const res = await fetch(`${host}/api/auth/avatar`, {
+      const res = await authFetch(`${host}/api/auth/avatar`, {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
@@ -297,7 +298,7 @@ export default function StudentDashboard({
     try {
       const sid = encodeURIComponent(String(user?.instituteId || '').trim());
       const sessionsUrl = sid ? `${host}/api/sessions?studentId=${sid}` : `${host}/api/sessions`;
-      const res = await fetch(sessionsUrl);
+      const res = await authFetch(sessionsUrl);
       if (res.ok) {
         const data = await res.json();
         if (data.success) {
@@ -342,22 +343,31 @@ export default function StudentDashboard({
   // Real-time Socket.IO connection for Student Join Request approval & live class sync
   useEffect(() => {
     if (!apiBase) return;
+    let cancelled = false;
+    let activeSocket = null;
     const myId = user?.instituteId || 'RW-STU-2026';
     const myName = user?.name || 'Aarav Kumar';
 
-    const socket = io(apiBase, {
-      transports: ['polling', 'websocket'],
-      reconnectionAttempts: 5,
-    });
-    socketRef.current = socket;
+    (async () => {
+      try {
+        const streamToken = await fetchStreamToken(apiBase, 'DASHBOARD', 'socket_stream');
+        if (cancelled) return;
+        const socket = io(apiBase, {
+          transports: ['polling', 'websocket'],
+          reconnectionAttempts: 5,
+          auth: { token: streamToken },
+        });
+        attachStreamTokenReconnect(socket, apiBase, 'DASHBOARD');
+        activeSocket = socket;
+        socketRef.current = socket;
 
-    socket.on('connect', () => {
-      socket.emit('student_login', {
-        studentId: myId,
-        studentName: myName,
-        sessionId: pendingSessionRef.current?.sessionId || liveSessionDataRef.current?.sessionId || 'SES-LIVE-101',
-      });
-    });
+        socket.on('connect', () => {
+          socket.emit('student_login', {
+            studentId: myId,
+            studentName: myName,
+            sessionId: pendingSessionRef.current?.sessionId || liveSessionDataRef.current?.sessionId || 'SES-LIVE-101',
+          });
+        });
 
     socket.on('sessions_updated', () => {
       fetchServerSessions(apiBase);
@@ -413,10 +423,13 @@ export default function StudentDashboard({
         setTimeout(() => setDownloadToast(null), 3500);
       }
     });
+      } catch (_) {}
+    })();
 
     return () => {
+      cancelled = true;
       if (pollTimerRef.current) clearInterval(pollTimerRef.current);
-      socket.disconnect();
+      if (activeSocket) activeSocket.disconnect();
     };
   }, [apiBase, user?.instituteId]);
 
@@ -463,7 +476,7 @@ export default function StudentDashboard({
       });
     }
 
-    fetch(`${apiBase}/api/sessions/${sId}/request-join`, {
+    authFetch(`${apiBase}/api/sessions/${sId}/request-join`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ studentId, studentName, batch, sessionId: sId, roomId: sId }),
@@ -489,7 +502,7 @@ export default function StudentDashboard({
     if (pollTimerRef.current) clearInterval(pollTimerRef.current);
     pollTimerRef.current = setInterval(async () => {
       try {
-        const res = await fetch(
+        const res = await authFetch(
           `${apiBase}/api/sessions/${sId}/request-status?studentId=${encodeURIComponent(studentId)}`
         );
         const data = await res.json();
@@ -527,7 +540,7 @@ export default function StudentDashboard({
   const fetchServerNotes = async (host = apiBase) => {
     if (!host) return;
     try {
-      const res = await fetch(`${host}/api/notes`);
+      const res = await authFetch(`${host}/api/notes`);
       if (res.ok) {
         const data = await res.json();
         if (data.success && Array.isArray(data.notes)) {

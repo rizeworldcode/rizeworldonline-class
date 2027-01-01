@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { io } from 'socket.io-client';
 import { getInitialApiBase, resolveWorkingApiBase } from '../apiConfig.js';
+import { authFetch, fetchStreamToken, attachStreamTokenReconnect, getStoredToken } from '../utils/authFetch.js';
 import { triggerTrainerAlert } from '../utils/trainerAlerts.js';
 import {
   FiVideo,
@@ -591,23 +592,33 @@ export default function TrainerDashboard({
 
   useEffect(() => {
     if (!apiBase) return;
-    const socket = io(apiBase, {
-      transports: ['polling', 'websocket'],
-      reconnectionAttempts: 5,
-    });
-    socketRef.current = socket;
+    let cancelled = false;
+    let activeSocket = null;
+    let interval = null;
+    (async () => {
+      try {
+        const streamToken = await fetchStreamToken(apiBase, 'DASHBOARD', 'socket_stream');
+        if (cancelled) return;
+        const socket = io(apiBase, {
+          transports: ['polling', 'websocket'],
+          reconnectionAttempts: 5,
+          auth: { token: streamToken },
+        });
+        attachStreamTokenReconnect(socket, apiBase, 'DASHBOARD');
+        activeSocket = socket;
+        socketRef.current = socket;
 
-    socket.on('connect', () => {
-      const rooms = new Set(['SES-LIVE-101']);
-      if (liveSessionRef.current?.sessionId) rooms.add(liveSessionRef.current.sessionId);
-      rooms.forEach((rid) => {
-        socket.emit('join_class', {
-          roomId: rid,
-          user: {
-            instituteId: user?.instituteId || 'TR-101',
-            name: user?.name || 'Faculty Mentor',
-            role: 'trainer',
-          },
+        socket.on('connect', () => {
+          const rooms = new Set(['SES-LIVE-101']);
+          if (liveSessionRef.current?.sessionId) rooms.add(liveSessionRef.current.sessionId);
+          rooms.forEach((rid) => {
+            socket.emit('join_class', {
+              roomId: rid,
+              user: {
+                instituteId: user?.instituteId || 'TR-101',
+                name: user?.name || 'Faculty Mentor',
+                role: 'trainer',
+              },
         });
       });
     });
@@ -655,7 +666,7 @@ export default function TrainerDashboard({
     const fetchLiveAlerts = async () => {
       const activeRoomId = liveSessionRef.current?.sessionId || 'SES-LIVE-101';
       try {
-        const res = await fetch(`${apiBase}/api/sessions/${activeRoomId}/join-requests`);
+        const res = await authFetch(`${apiBase}/api/sessions/${activeRoomId}/join-requests`);
         if (res.ok) {
           const data = await res.json();
           if (data.success && Array.isArray(data.pendingRequests)) {
@@ -664,7 +675,7 @@ export default function TrainerDashboard({
         }
       } catch (err) {}
       try {
-        const resH = await fetch(`${apiBase}/api/sessions/${activeRoomId}/hand-raises`);
+        const resH = await authFetch(`${apiBase}/api/sessions/${activeRoomId}/hand-raises`);
         if (resH.ok) {
           const dataH = await resH.json();
           if (dataH.success && Array.isArray(dataH.raisedHands)) {
@@ -679,12 +690,16 @@ export default function TrainerDashboard({
     };
 
     fetchLiveAlerts();
-    const interval = setInterval(fetchLiveAlerts, 2500);
+    interval = setInterval(fetchLiveAlerts, 2500);
+      } catch (_) {}
+    })();
+
     return () => {
-      clearInterval(interval);
+      cancelled = true;
+      if (interval) clearInterval(interval);
       if (questionBannerTimerRef.current) clearTimeout(questionBannerTimerRef.current);
       if (joinBannerTimerRef.current) clearTimeout(joinBannerTimerRef.current);
-      socket.disconnect();
+      if (activeSocket) activeSocket.disconnect();
     };
   }, [apiBase, user]);
 
@@ -692,7 +707,7 @@ export default function TrainerDashboard({
     if (!apiBase) return;
     async function fetchData() {
       try {
-        const res = await fetch(`${apiBase}/api/sessions`);
+        const res = await authFetch(`${apiBase}/api/sessions`);
         const data = await res.json();
         if (res.ok && data.success) {
           setLiveSession(data.liveSession || null);
@@ -703,14 +718,14 @@ export default function TrainerDashboard({
         setIsSessionsLoading(false);
       }
       try {
-        const resN = await fetch(`${apiBase}/api/notes`);
+        const resN = await authFetch(`${apiBase}/api/notes`);
         const dataN = await resN.json();
         if (resN.ok && dataN.success && Array.isArray(dataN.notes)) {
           setNotesList(dataN.notes);
         }
       } catch (err) {}
       try {
-        const resT = await fetch(`${apiBase}/api/trainers`);
+        const resT = await authFetch(`${apiBase}/api/trainers`);
         const dataT = await resT.json();
         if (resT.ok && dataT.success && Array.isArray(dataT.trainers)) {
           const mapped = dataT.trainers.map((t) => ({
@@ -742,7 +757,7 @@ export default function TrainerDashboard({
         }
       } catch (err) {}
       try {
-        const resB = await fetch(`${apiBase}/api/batches`);
+        const resB = await authFetch(`${apiBase}/api/batches`);
         const dataB = await resB.json();
         if (resB.ok && dataB.success && Array.isArray(dataB.batches)) {
           setInstituteBatches(dataB.batches);
@@ -780,7 +795,7 @@ export default function TrainerDashboard({
     }
     if (apiBase) {
       try {
-        await fetch(`${apiBase}/api/sessions/${reqRoomId}/respond-join`, {
+        await authFetch(`${apiBase}/api/sessions/${reqRoomId}/respond-join`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ studentId, approved }),
@@ -924,7 +939,7 @@ export default function TrainerDashboard({
     let updatedFromServer = null;
     if (apiBase) {
       try {
-        const res = await fetch(`${apiBase}/api/sessions/${targetId}/reschedule`, {
+        const res = await authFetch(`${apiBase}/api/sessions/${targetId}/reschedule`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1044,7 +1059,7 @@ export default function TrainerDashboard({
     let savedSession = newSession;
     if (apiBase) {
       try {
-        const res = await fetch(`${apiBase}/api/sessions/create`, {
+        const res = await authFetch(`${apiBase}/api/sessions/create`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(newSession),
@@ -1095,7 +1110,7 @@ export default function TrainerDashboard({
     if (!targetId) return;
     let returnedSession = null;
     try {
-      const res = await fetch(`${apiBase}/api/sessions/${targetId}/toggle-live`, {
+      const res = await authFetch(`${apiBase}/api/sessions/${targetId}/toggle-live`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ startLive: false }),
@@ -1152,7 +1167,7 @@ export default function TrainerDashboard({
           const controller = new AbortController();
           const timeout = setTimeout(() => controller.abort(), 15000);
           try {
-            const res = await fetch(`${activeBase}/api/sessions/${targetSession.sessionId}/toggle-live`, {
+            const res = await authFetch(`${activeBase}/api/sessions/${targetSession.sessionId}/toggle-live`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(payload),
@@ -1187,7 +1202,7 @@ export default function TrainerDashboard({
   const handleDeleteSession = async (sessionId) => {
     if (!apiBase) return;
     try {
-      const res = await fetch(`${apiBase}/api/sessions/${sessionId}`, { method: 'DELETE' });
+      const res = await authFetch(`${apiBase}/api/sessions/${sessionId}`, { method: 'DELETE' });
       if (!res.ok) {
         showToast('Failed to remove scheduled class');
         return;
@@ -1228,7 +1243,7 @@ export default function TrainerDashboard({
     }
     setUploadingNote(true);
     try {
-      const res = await fetch(`${apiBase}/api/notes/upload`, {
+      const res = await authFetch(`${apiBase}/api/notes/upload`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1263,7 +1278,7 @@ export default function TrainerDashboard({
     setNotesList((prev) => prev.filter((n) => n.noteId !== noteId));
     if (apiBase) {
       try {
-        await fetch(`${apiBase}/api/notes/${noteId}`, { method: 'DELETE' });
+        await authFetch(`${apiBase}/api/notes/${noteId}`, { method: 'DELETE' });
       } catch (e) {}
     }
     showToast('Note deleted.');

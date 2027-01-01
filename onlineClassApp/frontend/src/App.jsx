@@ -4,6 +4,7 @@ import StudentDashboard from './components/StudentDashboard.jsx';
 import TrainerDashboard from './components/TrainerDashboard.jsx';
 import LiveClassRoom from './components/LiveClassRoom.jsx';
 import { resolveWorkingApiBase } from './apiConfig.js';
+import { authFetch } from './utils/authFetch.js';
 
 export default function App() {
   const [authData, setAuthData] = useState(() => {
@@ -90,11 +91,28 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    const token = localStorage.getItem('rizeworld_token');
+    if (token) {
+      resolveWorkingApiBase()
+        .then((host) => authFetch(`${host}/api/auth/logout`, { method: 'POST' }))
+        .catch(() => {});
+    }
     localStorage.removeItem('rizeworld_token');
     localStorage.removeItem('rizeworld_user');
     setAuthData(null);
     setActiveLiveSession(null);
   };
+
+  useEffect(() => {
+    const onExpired = () => {
+      localStorage.removeItem('rizeworld_token');
+      localStorage.removeItem('rizeworld_user');
+      setAuthData(null);
+      setActiveLiveSession(null);
+    };
+    window.addEventListener('rizeworld:auth-expired', onExpired);
+    return () => window.removeEventListener('rizeworld:auth-expired', onExpired);
+  }, []);
 
   const handleUpdateUser = (updatedUser) => {
     if (!updatedUser) return;
