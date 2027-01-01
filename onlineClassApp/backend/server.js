@@ -4166,7 +4166,7 @@ io.on('connection', (socket) => {
       room.trainerCameraOn = true;
       room.latestTrainerVideoFrame = frame;
     }
-    socket.to(rId).emit('video_frame', {
+    socket.volatile.to(rId).emit('video_frame', {
       frame,
       senderId: sKey,
       senderRole: user.role,
@@ -4269,7 +4269,7 @@ io.on('connection', (socket) => {
     if (user.role !== 'trainer' && (room.removedStudents?.[sKey] || !room.approvedStudents?.[sKey] || room.mutedStudents?.[sKey])) {
       return;
     }
-    socket.to(rId).emit('pcm_audio', webrtcOwnerId ? { pcm, sr, senderId: sKey, webrtcOwnerId } : { pcm, sr, senderId: sKey });
+    socket.volatile.to(rId).emit('pcm_audio', webrtcOwnerId ? { pcm, sr, senderId: sKey, webrtcOwnerId } : { pcm, sr, senderId: sKey });
   });
 
   // Whiteboard drawing / shape event (Strict Trainer Owner)
@@ -4544,7 +4544,7 @@ voiceNs.on('connection', (vSocket) => {
     }
     if (pcm) {
       const payload = webrtcOwnerId ? { pcm, sr, senderId: sKey, webrtcOwnerId } : { pcm, sr, senderId: sKey };
-      vSocket.to(rId).emit('pcm_audio', payload);
+      vSocket.volatile.to(rId).emit('pcm_audio', payload);
       const mainRoomSids = io.sockets?.adapter?.rooms?.get(rId);
       if (mainRoomSids && mainRoomSids.size > 0) {
         for (const sid of mainRoomSids) {
@@ -4553,7 +4553,7 @@ voiceNs.on('connection', (vSocket) => {
           const pk = normId(clientSock.user && clientSock.user.instituteId);
           if (sKey && pk === sKey) continue;
           if (!pk || !isVoiceUserActive(rId, pk)) {
-            clientSock.emit('pcm_audio', payload);
+            clientSock.volatile.emit('pcm_audio', payload);
           }
         }
       }

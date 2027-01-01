@@ -2991,7 +2991,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
             expandedVideoRef.current,
           ];
           const vid = candidates.find((v) => v && v.readyState >= 2 && v.videoWidth > 0);
-          if (vid && socketRef.current?.connected && getWsBufferedAmount(socketRef.current) < 196608) {
+          if (vid && socketRef.current?.connected && getWsBufferedAmount(socketRef.current) < 65536) {
             const vw = vid.videoWidth || 480;
             const vh = vid.videoHeight || 360;
             const scale = 480 / Math.max(vw, vh);
@@ -3003,7 +3003,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
             }
             offCtx.drawImage(vid, 0, 0, tw, th);
             const jpegData = offCanvas.toDataURL('image/jpeg', 0.58);
-            socketRef.current.emit('video_frame', {
+            socketRef.current.volatile.emit('video_frame', {
               roomId,
               frame: jpegData,
               senderId: myInstituteId,
@@ -3375,8 +3375,8 @@ export default function LiveClassRoom({ user, session, onLeave }) {
           if (!hasNonWebRtcPeer()) return;
           const vSock = voiceSocketRef.current?.connected ? voiceSocketRef.current : socketRef.current;
           if (!vSock || !vSock.connected) return;
-          if (getWsBufferedAmount(vSock) > 65536) return;
-          vSock.emit('pcm_audio', {
+          if (getWsBufferedAmount(vSock) > 16384) return;
+          vSock.volatile.emit('pcm_audio', {
             roomId,
             pcm: pcmBuffer,
             sr: rate,
