@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { io } from 'socket.io-client';
 import { getInitialApiBase, resolveWorkingApiBase } from '../apiConfig.js';
+import { authFetch, fetchStreamToken, attachStreamTokenReconnect, getStoredToken } from '../utils/authFetch.js';
 import { createPcmJitterPlayer } from '../utils/pcmJitterPlayer.js';
 import { triggerTrainerAlert, ensureBrowserNotificationPermission } from '../utils/trainerAlerts.js';
 import TrainerMeetStudio from './TrainerMeetStudio.jsx';
@@ -959,7 +960,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
     const targetId = session?.sessionId || roomId;
     if (!targetId) return;
     const controller = new AbortController();
-    fetch(`${apiHost}/api/sessions/${targetId}/toggle-live`, {
+    authFetch(`${apiHost}/api/sessions/${targetId}/toggle-live`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1196,26 +1197,43 @@ export default function LiveClassRoom({ user, session, onLeave }) {
     return false;
   }, [user, isTrainer]);
 
-  // Initialize Socket.io Connection + Dedicated /voice Socket (prevents screen-share JPEG frames from blocking voice)
+  // Initialize Socket.io Connection + Dedicated /voice Socket (Authenticated via 5m socket_stream token)
   useEffect(() => {
-    const socket = io(apiHost, {
-      transports: ['websocket', 'polling'],
-    });
-    socketRef.current = socket;
+    let cancelled = false;
+    let socket = null;
+    let voiceSocket = null;
 
-    const voiceSocket = io(`${apiHost}/voice`, {
-      forceNew: true,
-      transports: ['websocket', 'polling'],
-    });
-    voiceSocketRef.current = voiceSocket;
+    (async () => {
+      try {
+        const streamToken = await fetchStreamToken(apiHost, roomId, 'socket_stream');
+        if (cancelled) return;
 
-    voiceSocket.on('connect', () => {
-      voiceSocket.emit('join_voice', {
-        roomId,
-        instituteId: myInstituteId,
-        role: isTrainer ? 'trainer' : (user?.role || 'student'),
-      });
-    });
+        socket = io(apiHost, {
+          transports: ['websocket', 'polling'],
+          auth: { token: streamToken },
+        });
+        attachStreamTokenReconnect(socket, apiHost, roomId);
+        socketRef.current = socket;
+
+        voiceSocket = io(`${apiHost}/voice`, {
+          forceNew: true,
+          transports: ['websocket', 'polling'],
+          auth: { token: streamToken },
+        });
+        attachStreamTokenReconnect(voiceSocket, apiHost, roomId);
+        voiceSocketRef.current = voiceSocket;
+
+        socket.on('auth_error', () => {
+          onLeave();
+        });
+
+        voiceSocket.on('connect', () => {
+          voiceSocket.emit('join_voice', {
+            roomId,
+            instituteId: myInstituteId,
+            role: isTrainer ? 'trainer' : (user?.role || 'student'),
+          });
+        });
 
     const handlePcmPayload = ({ pcm, sr, seq, senderId, webrtcOwnerId }) => {
       const myId = String(user?.instituteId || (isTrainer ? 'RW-TRN-104' : 'RW-STU-2026')).trim().toUpperCase();
@@ -2061,24 +2079,29 @@ export default function LiveClassRoom({ user, session, onLeave }) {
     socket.on('reaction_received', (reaction) => {
       addReactionToast(reaction);
     });
+      } catch (e) { }
+    })();
 
     return () => {
+      cancelled = true;
       try {
-        socket.emit('leave_class', {
-          roomId,
-          user: {
-            instituteId: user?.instituteId || (isTrainer ? 'RW-TRN-104' : 'RW-STU-2026'),
-            name: user?.name || (isTrainer ? 'Prof. Neha Sharma' : 'Aarav Kumar'),
-            role: user?.role || (isTrainer ? 'trainer' : 'student'),
-          },
-        });
+        if (socket) {
+          socket.emit('leave_class', {
+            roomId,
+            user: {
+              instituteId: user?.instituteId || (isTrainer ? 'RW-TRN-104' : 'RW-STU-2026'),
+              name: user?.name || (isTrainer ? 'Prof. Neha Sharma' : 'Aarav Kumar'),
+              role: user?.role || (isTrainer ? 'trainer' : 'student'),
+            },
+          });
+        }
       } catch (e) { }
       try {
-        voiceSocket.disconnect();
+        if (voiceSocket) voiceSocket.disconnect();
       } catch (e) {}
       voiceSocketRef.current = null;
       closeAllRtcPeers();
-      socket.disconnect();
+      if (socket) socket.disconnect();
     };
   }, [apiHost, roomId, user, isTrainer, renderActionOnCtx, redrawAllHistory, getCanvasFitTransform, playPcmChunk, playAudioChunkFast, closeRtcPeer, closeAllRtcPeers]);
 
@@ -2087,7 +2110,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
     if (!isTrainer) return;
     const fetchTrainerUpdates = async () => {
       try {
-        const res = await fetch(`${apiHost}/api/sessions/${roomId}/join-requests`);
+        const res = await authFetch(`${apiHost}/api/sessions/${roomId}/join-requests`);
         if (res.ok) {
           const data = await res.json();
           if (data.success && Array.isArray(data.pendingRequests)) {
@@ -2097,7 +2120,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       } catch (e) { }
 
       try {
-        const resH = await fetch(`${apiHost}/api/sessions/${roomId}/hand-raises`);
+        const resH = await authFetch(`${apiHost}/api/sessions/${roomId}/hand-raises`);
         if (resH.ok) {
           const dataH = await resH.json();
           if (dataH.success && Array.isArray(dataH.raisedHands)) {
@@ -2369,7 +2392,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
 
     const pollLiveState = async () => {
       try {
-        const res = await fetch(`${apiHost}/api/sessions/${roomId}/live-state`);
+        const res = await authFetch(`${apiHost}/api/sessions/${roomId}/live-state`);
         if (!res.ok || cancelled) return;
         const data = await res.json();
         if (!data.success || cancelled) return;
@@ -2439,7 +2462,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
             typeof data.whiteboardActionsCount === 'number' &&
             data.whiteboardActionsCount !== actionsHistoryRef.current.length
           ) {
-            const wbRes = await fetch(`${apiHost}/api/sessions/${roomId}/whiteboard`);
+            const wbRes = await authFetch(`${apiHost}/api/sessions/${roomId}/whiteboard`);
             if (wbRes.ok && !cancelled) {
               const wbData = await wbRes.json();
               if (wbData.success && Array.isArray(wbData.actions)) {
@@ -2545,7 +2568,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         socketRef.current.emit('switch_mode', { roomId, mode });
       }
       if (apiHost) {
-        fetch(`${apiHost}/api/sessions/${roomId}/mode`, {
+        authFetch(`${apiHost}/api/sessions/${roomId}/mode`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ mode }),
@@ -2736,7 +2759,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       });
     }
 
-    fetch(`${apiHost}/api/sessions/${roomId}/hand-raise`, {
+    authFetch(`${apiHost}/api/sessions/${roomId}/hand-raise`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -2763,7 +2786,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       });
     }
     try {
-      await fetch(`${apiHost}/api/sessions/${roomId}/hand-raise`, {
+      await authFetch(`${apiHost}/api/sessions/${roomId}/hand-raise`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ studentId, name: existing?.name || 'Student', handRaised: false }),
@@ -2784,7 +2807,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         });
       }
       try {
-        await fetch(`${apiHost}/api/sessions/${roomId}/hand-raise`, {
+        await authFetch(`${apiHost}/api/sessions/${roomId}/hand-raise`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ studentId: h.studentId, name: h.name, handRaised: false }),
@@ -3267,7 +3290,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
 
       // Skip duplicate HTTP POST for every active frame when Socket.IO is connected (prevents double-broadcast lag)
       if (apiHost && (!active || !socketConnected)) {
-        fetch(`${apiHost}/api/sessions/${roomId}/screen-frame`, {
+        authFetch(`${apiHost}/api/sessions/${roomId}/screen-frame`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(
@@ -3327,7 +3350,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       socketRef.current.emit('switch_mode', { roomId, mode: 'video' });
     }
     if (apiHost) {
-      fetch(`${apiHost}/api/sessions/${roomId}/mode`, {
+      authFetch(`${apiHost}/api/sessions/${roomId}/mode`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mode: 'video' }),
@@ -3423,7 +3446,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       const controller = new AbortController();
       const abortTimer = setTimeout(() => controller.abort(), 1800);
       try {
-        const res = await fetch(`${apiHost}/api/sessions/${roomId}/screen-frame`, {
+        const res = await authFetch(`${apiHost}/api/sessions/${roomId}/screen-frame`, {
           signal: controller.signal,
         });
         const data = await res.json();
@@ -3487,15 +3510,26 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       if (socketRef.current) {
         socketRef.current.emit('switch_mode', { roomId, mode: 'screen' });
       }
-      window.AndroidNative.startSystemScreenShareWithUser(
-        apiHost,
-        roomId,
-        true,
-        myInstituteId,
-        myDisplayName,
-        effectiveRole
-      );
-      setMediaStatusMsg('Tap "Start now" — Your live phone screen will stream to everyone in class!');
+      try {
+        const nativeStreamToken = await fetchStreamToken(apiHost, roomId, 'native_stream');
+        const accessToken = getStoredToken();
+        window.AndroidNative.startSystemScreenShareWithUser(
+          apiHost,
+          roomId,
+          true,
+          myInstituteId,
+          myDisplayName,
+          effectiveRole,
+          accessToken,
+          nativeStreamToken
+        );
+        setMediaStatusMsg('Tap "Start now" — Your live phone screen will stream to everyone in class!');
+      } catch (err) {
+        setIsLocalScreenSharing(false);
+        isLocalScreenSharingRef.current = false;
+        setIsSystemScreenSharing(false);
+        setMediaStatusMsg(err?.message || 'Authorization failed for screen share.');
+      }
       setTimeout(() => setMediaStatusMsg(''), 4500);
       return;
     }
@@ -3679,7 +3713,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
 
     // Also update REST endpoint for polling fallback
     try {
-      await fetch(`${apiHost}/api/sessions/${roomId}/respond-join`, {
+      await authFetch(`${apiHost}/api/sessions/${roomId}/respond-join`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -3731,7 +3765,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       setAdmissionToast(`Muted ${student.name || 'Student'}`);
       setTimeout(() => setAdmissionToast(''), 2500);
       try {
-        await fetch(`${apiHost}/api/sessions/${roomId}/mute-student`, {
+        await authFetch(`${apiHost}/api/sessions/${roomId}/mute-student`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ studentId }),
@@ -3753,7 +3787,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       setAdmissionToast(`Unmuted ${student.name || 'Student'} — they can speak now`);
       setTimeout(() => setAdmissionToast(''), 2500);
       try {
-        await fetch(`${apiHost}/api/sessions/${roomId}/unmute-student`, {
+        await authFetch(`${apiHost}/api/sessions/${roomId}/unmute-student`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ studentId }),
@@ -3779,7 +3813,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       setAdmissionToast(`Removed ${student.name || 'Student'} from class`);
       setTimeout(() => setAdmissionToast(''), 2800);
       try {
-        await fetch(`${apiHost}/api/sessions/${roomId}/remove-student`, {
+        await authFetch(`${apiHost}/api/sessions/${roomId}/remove-student`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ studentId }),
@@ -3799,7 +3833,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       isEndingClassRef.current = true;
       const targetId = session?.sessionId || roomId;
       try {
-        await fetch(`${apiHost}/api/sessions/${targetId}/toggle-live`, {
+        await authFetch(`${apiHost}/api/sessions/${targetId}/toggle-live`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ startLive: false }),
