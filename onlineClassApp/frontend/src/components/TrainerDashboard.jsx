@@ -1073,7 +1073,8 @@ export default function TrainerDashboard({ user, onLogout, onStartLive }) {
 
     // Also poll every 2.5 seconds for guaranteed delivery across networks
     const fetchRequests = async () => {
-      const activeRoomId = liveSessionRef.current?.sessionId || 'SES-LIVE-101';
+      const activeRoomId = liveSessionRef.current?.sessionId;
+      if (!activeRoomId) return;
       try {
         const res = await authFetch(`${apiBase}/api/sessions/${activeRoomId}/join-requests`);
         if (res.ok) {

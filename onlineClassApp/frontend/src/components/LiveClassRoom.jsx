@@ -1245,7 +1245,18 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         });
         pcmStatsTimer = setInterval(() => {
           const s = pcmStatsRef.current;
-          console.log('[voice] pcm_audio 5s stats', { sent: s.sent, skipped16k: s.skipped16k, received: s.received });
+          let packetsLost = 0;
+          let jitter = null;
+          let rttMs = null;
+          rtcPeersRef.current.forEach((ent) => {
+            if (ent?.lastRxStats) {
+              packetsLost += ent.lastRxStats.packetsLost || 0;
+              if (ent.lastRxStats.jitter != null) jitter = ent.lastRxStats.jitter;
+              if (ent.lastRxStats.rttMs != null) rttMs = ent.lastRxStats.rttMs;
+            }
+          });
+          const audioPath = webrtcReceivingAudioPeersRef.current.size > 0 ? 'WebRTC' : (s.received > 0 ? 'PCM fallback' : 'idle');
+          console.log('[voice] pcm_audio 5s stats', { sent: s.sent, skipped16k: s.skipped16k, received: s.received, audioPath, packetsLost, jitter, rttMs });
           s.sent = 0;
           s.skipped16k = 0;
           s.received = 0;
@@ -1359,6 +1370,9 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         try {
           const stats = await pc.getStats();
           let inboundBytes = 0;
+          let packetsLost = 0;
+          let jitter = null;
+          let rttMs = null;
           stats.forEach((report) => {
             if (
               report &&
@@ -1366,8 +1380,18 @@ export default function LiveClassRoom({ user, session, onLeave }) {
               (report.kind === 'audio' || report.mediaType === 'audio')
             ) {
               inboundBytes += Number(report.bytesReceived || 0);
+              packetsLost += Number(report.packetsLost || 0);
+              if (typeof report.jitter === 'number') jitter = Number(report.jitter.toFixed(4));
+            } else if (
+              report &&
+              report.type === 'candidate-pair' &&
+              (report.nominated || report.state === 'succeeded') &&
+              typeof report.currentRoundTripTime === 'number'
+            ) {
+              rttMs = Math.round(report.currentRoundTripTime * 1000);
             }
           });
+          entry.lastRxStats = { packetsLost, jitter, rttMs };
           const now = Date.now();
           if (inboundBytes > entry.lastInboundBytes && inboundBytes > 600) {
             entry.lastInboundBytes = inboundBytes;
@@ -2125,7 +2149,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
 
   // Trainer fetches initial pending join requests & raised-hand queries, polling every 2s for guaranteed delivery
   useEffect(() => {
-    if (!isTrainer) return;
+    if (!isTrainer || (!session?.roomId && !session?.sessionId)) return;
     const fetchTrainerUpdates = async () => {
       try {
         const res = await authFetch(`${apiHost}/api/sessions/${roomId}/join-requests`);

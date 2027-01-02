@@ -664,7 +664,8 @@ export default function TrainerDashboard({
     });
 
     const fetchLiveAlerts = async () => {
-      const activeRoomId = liveSessionRef.current?.sessionId || 'SES-LIVE-101';
+      const activeRoomId = liveSessionRef.current?.sessionId;
+      if (!activeRoomId) return;
       try {
         const res = await authFetch(`${apiBase}/api/sessions/${activeRoomId}/join-requests`);
         if (res.ok) {
