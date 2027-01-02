@@ -848,6 +848,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
   // Socket references (Main signaling/data + Dedicated low-latency /voice socket)
   const socketRef = useRef(null);
   const voiceSocketRef = useRef(null);
+  const pcmStatsRef = useRef({ sent: 0, skipped16k: 0, received: 0 });
 
   // Real-time WebRTC Audio (Opus + hardware AEC) Peer Registry + NAT/Emulator PCM fallback tracking
   const rtcPeersRef = useRef(new Map());
@@ -1015,7 +1016,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         try { tabGain.disconnect(); } catch (e) { }
         try { limiter.disconnect(); } catch (e) { }
         try { mixedTrack.stop(); } catch (e) { }
-        try { mixCtx.close(); } catch (e) { }
+        try { if (mixCtx && mixCtx.state !== 'closed') Promise.resolve(mixCtx.close()).catch(() => {}); } catch (e) { }
       };
     } catch (e) {
       outgoingAudioTrackRef.current = micTrack;
@@ -1283,6 +1284,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
     let socket = null;
     let voiceSocket = null;
 
+    let pcmStatsTimer = null;
     (async () => {
       try {
         const streamToken = await fetchStreamToken(apiHost, roomId, 'socket_stream');
@@ -1308,14 +1310,29 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         });
 
         voiceSocket.on('connect', () => {
+          console.log('[voice] connect', { id: voiceSocket.id, roomId });
           voiceSocket.emit('join_voice', {
             roomId,
             instituteId: myInstituteId,
             role: isTrainer ? 'trainer' : (user?.role || 'student'),
           });
         });
+        voiceSocket.on('connect_error', (err) => {
+          console.error('[voice] connect_error', { message: err?.message, code: err?.data?.code });
+        });
+        voiceSocket.on('disconnect', (reason) => {
+          console.warn('[voice] disconnect', { reason });
+        });
+        pcmStatsTimer = setInterval(() => {
+          const s = pcmStatsRef.current;
+          console.log('[voice] pcm_audio 5s stats', { sent: s.sent, skipped16k: s.skipped16k, received: s.received });
+          s.sent = 0;
+          s.skipped16k = 0;
+          s.received = 0;
+        }, 5000);
 
     const handlePcmPayload = ({ pcm, sr, seq, senderId, webrtcOwnerId }) => {
+      pcmStatsRef.current.received += 1;
       const myId = String(user?.instituteId || (isTrainer ? 'RW-TRN-104' : 'RW-STU-2026')).trim().toUpperCase();
       const sId = String(senderId || '').trim().toUpperCase();
       const ownerUpper = String(webrtcOwnerId || sId || '').trim().toUpperCase();
@@ -2164,6 +2181,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
 
     return () => {
       cancelled = true;
+      if (pcmStatsTimer) clearInterval(pcmStatsTimer);
       try {
         if (socket) {
           socket.emit('leave_class', {
@@ -2559,6 +2577,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
     const timer = setInterval(pollLiveState, 1500);
     return () => {
       cancelled = true;
+      if (pcmStatsTimer) clearInterval(pcmStatsTimer);
       clearInterval(timer);
     };
   }, [isTrainer, apiHost, roomId, redrawAllHistory]);
@@ -3156,7 +3175,9 @@ export default function LiveClassRoom({ user, session, onLeave }) {
         await audioCtx.audioWorklet.addModule(workletUrl);
         if (!isActive()) {
           URL.revokeObjectURL(workletUrl);
-          try { audioCtx.close(); } catch (e) { }
+          if (audioCtx && audioCtx.state !== 'closed') {
+        try { Promise.resolve(audioCtx.close()).catch(() => {}); } catch (e) { }
+      }
           return () => { };
         }
         workletNode = new AudioWorkletNode(audioCtx, 'rz-pcm-processor', {
@@ -3233,7 +3254,9 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       try { if (antiAliasFilter) antiAliasFilter.disconnect(); } catch (e) { }
       try { silentGain.disconnect(); } catch (e) { }
       try { source.disconnect(); } catch (e) { }
-      try { audioCtx.close(); } catch (e) { }
+      if (audioCtx && audioCtx.state !== 'closed') {
+        try { Promise.resolve(audioCtx.close()).catch(() => {}); } catch (e) { }
+      }
     };
   }, []);
 
@@ -3283,9 +3306,11 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       mediaRecorderRef.current = null;
     }
     if (audioContextRef.current) {
-      try {
-        audioContextRef.current.close();
-      } catch (e) { }
+      if (audioContextRef.current.state !== 'closed') {
+        try {
+          Promise.resolve(audioContextRef.current.close()).catch(() => {});
+        } catch (e) { }
+      }
       audioContextRef.current = null;
     }
     if (micStreamRef.current) {
@@ -3375,7 +3400,11 @@ export default function LiveClassRoom({ user, session, onLeave }) {
           if (!hasNonWebRtcPeer()) return;
           const vSock = voiceSocketRef.current?.connected ? voiceSocketRef.current : socketRef.current;
           if (!vSock || !vSock.connected) return;
-          if (getWsBufferedAmount(vSock) > 16384) return;
+          if (getWsBufferedAmount(vSock) > 16384) {
+            pcmStatsRef.current.skipped16k += 1;
+            return;
+          }
+          pcmStatsRef.current.sent += 1;
           vSock.volatile.emit('pcm_audio', {
             roomId,
             pcm: pcmBuffer,
@@ -3714,6 +3743,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
               const vSock = voiceSocketRef.current?.connected ? voiceSocketRef.current : socketRef.current;
               if (!vSock || !vSock.connected) return;
               if (getWsBufferedAmount(vSock) > 65536) return;
+              pcmStatsRef.current.sent += 1;
               vSock.emit('pcm_audio', {
                 roomId,
                 pcm: pcmBuffer,
@@ -3870,7 +3900,7 @@ export default function LiveClassRoom({ user, session, onLeave }) {
       }
       if (playbackCtxRef.current && playbackCtxRef.current.state !== 'closed') {
         try {
-          playbackCtxRef.current.close();
+          Promise.resolve(playbackCtxRef.current.close()).catch(() => {});
         } catch (e) {}
         playbackCtxRef.current = null;
       }
