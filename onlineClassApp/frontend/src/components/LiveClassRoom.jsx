@@ -2497,7 +2497,6 @@ export default function LiveClassRoom({ user, session, onLeave }) {
     const timer = setInterval(pollLiveState, 1500);
     return () => {
       cancelled = true;
-      if (pcmStatsTimer) clearInterval(pcmStatsTimer);
       clearInterval(timer);
     };
   }, [isTrainer, apiHost, roomId, redrawAllHistory]);
